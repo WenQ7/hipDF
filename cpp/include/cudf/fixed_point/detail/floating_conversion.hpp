@@ -1130,7 +1130,26 @@ CUDF_HOST_DEVICE inline FloatingType convert_integral_to_floating(Rep const& val
   if (mantissa == 0) { return FloatingType(0.0f); }
 
   // Cast our integer mantissa to floating point
-  auto const floating = static_cast<FloatingType>(mantissa);  // IEEE-754 rounds to even
+  auto const floating = [&]() {
+#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
+    if constexpr (cuda::std::is_same_v<cuda::std::remove_cv_t<decltype(mantissa)>, __uint128_t>) {
+      // Some HIP device backends cannot lower a direct unsigned 128-bit to float conversion.
+      constexpr auto digits = cuda::std::numeric_limits<FloatingType>::digits;
+      auto const shift = count_significant_bits(mantissa) - digits;
+      if (shift <= 0) return static_cast<FloatingType>(static_cast<uint64_t>(mantissa));
+
+      auto significand = static_cast<uint64_t>(mantissa >> shift);
+      auto const half = __uint128_t{1} << (shift - 1);
+      auto const remainder = mantissa & ((half << 1) - 1);
+      if (remainder > half || (remainder == half && (significand & 1))) ++significand;
+      return floating_converter<FloatingType>::add_pow2(static_cast<FloatingType>(significand),
+                                                       shift);
+    } else
+#endif
+    {
+      return static_cast<FloatingType>(mantissa);
+    }
+  }();
 
   // Apply the sign and the remaining powers of 2
   using converter      = floating_converter<FloatingType>;

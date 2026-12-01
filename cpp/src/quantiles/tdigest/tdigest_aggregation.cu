@@ -1576,11 +1576,11 @@ std::unique_ptr<column> merge_tdigests(tdigest_column_view const& tdv,
       return generate_group_cluster_info(
         delta,
         num_groups,
-        nearest_value_centroid_weights{
+        nearest_value_centroid_weights<decltype(p_group_offsets)>{
           p_cumulative_weights.begin(), p_group_offsets, p_tdigest_offsets.begin()},
-        centroid_group_info{
+        centroid_group_info<decltype(p_group_offsets)>{
           p_cumulative_weights.begin(), p_group_offsets, p_tdigest_offsets.begin()},
-        cumulative_centroid_weight{
+        cumulative_centroid_weight<decltype(p_group_labels), decltype(p_group_offsets)>{
           p_cumulative_weights.begin(),
           p_group_labels,
           p_group_offsets,
@@ -1594,11 +1594,11 @@ std::unique_ptr<column> merge_tdigests(tdigest_column_view const& tdv,
     return generate_group_cluster_info(
       delta,
       num_groups,
-      nearest_value_centroid_weights{
+      nearest_value_centroid_weights<decltype(group_offsets)>{
         cumulative_weights.begin(), group_offsets, tdigest_offsets.begin<size_type>()},
-      centroid_group_info{
+      centroid_group_info<decltype(group_offsets)>{
         cumulative_weights.begin(), group_offsets, tdigest_offsets.begin<size_type>()},
-      cumulative_centroid_weight{
+      cumulative_centroid_weight<decltype(group_labels), decltype(group_offsets)>{
         cumulative_weights.begin(),
         group_labels,
         group_offsets,
@@ -1618,7 +1618,7 @@ std::unique_ptr<column> merge_tdigests(tdigest_column_view const& tdv,
     delta,
     centroids,
     centroids + merged_means.size(),
-    cumulative_centroid_weight{
+    cumulative_centroid_weight<decltype(group_labels), decltype(group_offsets)>{
       cumulative_weights.begin(),
       group_labels,
       group_offsets,

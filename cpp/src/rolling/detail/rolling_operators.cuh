@@ -17,6 +17,7 @@
 #include <cudf/detail/nvtx/ranges.hpp>
 #include <cudf/detail/utilities/device_operators.cuh>
 #include <cudf/dictionary/dictionary_column_view.hpp>
+#include <cudf/fixed_point/conv.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
@@ -430,7 +431,7 @@ struct DeviceRollingVariance {
         for (size_type i = start_index; i < end_index; i++) {
           if (has_nulls and input.is_null_nocheck(i)) { continue; }
 
-          OutputType const x = static_cast<OutputType>(input.element<DeviceInputType>(i));
+          OutputType const x = convert_to_floating<OutputType>(input.element<DeviceInputType>(i));
 
           running_count++;
           OutputType const tmp1 = x - m;

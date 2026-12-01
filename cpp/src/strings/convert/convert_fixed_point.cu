@@ -29,6 +29,7 @@
 #include <cudf/detail/iterator.cuh>
 #include <cudf/detail/null_mask.hpp>
 #include <cudf/detail/nvtx/ranges.hpp>
+#include <cudf/fixed_point/conv.hpp>
 #include <cudf/strings/convert/convert_fixed_point.hpp>
 #include <cudf/strings/detail/convert/fixed_point.cuh>
 #include <cudf/strings/detail/convert/fixed_point_to_string.cuh>
@@ -126,10 +127,22 @@ struct string_to_decimal_check_fn {
     exp_ten += exp_offset;
 
     // finally, check for overflow based on the exp_ten and scale values
-    return (exp_ten < scale) or
-           value <= static_cast<UnsignedDecimalType>(
+    if (exp_ten < scale) return true;
+    auto const exponent = static_cast<int64_t>(exp_ten) - scale;
+#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
+    if constexpr (cuda::std::is_same_v<DecimalType, __int128_t>) {
+      if (exponent > cuda::std::numeric_limits<DecimalType>::digits10) return value == 0;
+      auto const divisor = numeric::detail::convert_floating_to_integral<DecimalType>(
+        exp10(static_cast<double>(exponent)), numeric::scale_type{0});
+      return value <= static_cast<UnsignedDecimalType>(
+                        cuda::std::numeric_limits<DecimalType>::max() / divisor);
+    } else
+#endif
+    {
+      return value <= static_cast<UnsignedDecimalType>(
                       cuda::std::numeric_limits<DecimalType>::max() /
-                      static_cast<DecimalType>(exp10(static_cast<double>(exp_ten - scale))));
+                      static_cast<DecimalType>(exp10(static_cast<double>(exponent))));
+    }
   }
 };
 

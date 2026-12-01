@@ -39,6 +39,21 @@
 namespace cudf {
 namespace detail {
 
+template <typename Result, typename Input>
+CUDF_HOST_DEVICE inline Result quantile_value_cast(Input input)
+{
+#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
+  if constexpr (cuda::std::is_same_v<Input, __int128_t> && cuda::std::is_floating_point_v<Result>) {
+    return convert_to_floating<Result>(input);
+  } else if constexpr (cuda::std::is_same_v<Result, __int128_t> && cuda::std::is_floating_point_v<Input>) {
+    return numeric::detail::convert_floating_to_integral<Result>(input, numeric::scale_type{0});
+  } else
+#endif
+  {
+    return static_cast<Result>(input);
+  }
+}
+
 namespace interpolate {
 template <typename Result, typename T>
 CUDF_HOST_DEVICE inline Result linear(T lhs, T rhs, double frac)
@@ -53,7 +68,7 @@ CUDF_HOST_DEVICE inline Result linear(T lhs, T rhs, double frac)
   auto dlhs             = convert_to_floating<double>(lhs);
   auto drhs             = convert_to_floating<double>(rhs);
   double one_minus_frac = 1.0 - frac;
-  return static_cast<Result>(one_minus_frac * dlhs + frac * drhs);
+  return quantile_value_cast<Result>(one_minus_frac * dlhs + frac * drhs);
 }
 
 template <typename Result, typename T>
@@ -62,7 +77,7 @@ CUDF_HOST_DEVICE inline Result midpoint(T lhs, T rhs)
   // TODO: try std::midpoint (C++20) if available
   auto dlhs = convert_to_floating<double>(lhs);
   auto drhs = convert_to_floating<double>(rhs);
-  return static_cast<Result>(dlhs / 2 + drhs / 2);
+  return quantile_value_cast<Result>(dlhs / 2 + drhs / 2);
 }
 
 template <typename Result>
@@ -134,7 +149,7 @@ CUDF_HOST_DEVICE inline Result select_quantile(ValueAccessor get_value,
                                                double q,
                                                interpolation interp)
 {
-  if (size < 2) { return get_value(0); }
+  if (size < 2) { return quantile_value_cast<Result>(get_value(0)); }
 
   quantile_index idx(size, q);
 
@@ -145,11 +160,11 @@ CUDF_HOST_DEVICE inline Result select_quantile(ValueAccessor get_value,
     case interpolation::MIDPOINT:
       return interpolate::midpoint<Result>(get_value(idx.lower), get_value(idx.higher));
 
-    case interpolation::LOWER: return static_cast<Result>(get_value(idx.lower));
+    case interpolation::LOWER: return quantile_value_cast<Result>(get_value(idx.lower));
 
-    case interpolation::HIGHER: return static_cast<Result>(get_value(idx.higher));
+    case interpolation::HIGHER: return quantile_value_cast<Result>(get_value(idx.higher));
 
-    case interpolation::NEAREST: return static_cast<Result>(get_value(idx.nearest));
+    case interpolation::NEAREST: return quantile_value_cast<Result>(get_value(idx.nearest));
 
     default: {
 #ifndef __HIP_DEVICE_COMPILE__
@@ -167,16 +182,16 @@ CUDF_HOST_DEVICE inline Result select_quantile_data(Iterator begin,
                                                     double q,
                                                     interpolation interp)
 {
-  if (size == 0) return static_cast<Result>(*begin);
+  if (size == 0) return quantile_value_cast<Result>(*begin);
 
   quantile_index idx(size, q);
 
   switch (interp) {
-    case interpolation::LOWER: return static_cast<Result>(*(begin + idx.lower));
+    case interpolation::LOWER: return quantile_value_cast<Result>(*(begin + idx.lower));
 
-    case interpolation::HIGHER: return static_cast<Result>(*(begin + idx.higher));
+    case interpolation::HIGHER: return quantile_value_cast<Result>(*(begin + idx.higher));
 
-    case interpolation::NEAREST: return static_cast<Result>(*(begin + idx.nearest));
+    case interpolation::NEAREST: return quantile_value_cast<Result>(*(begin + idx.nearest));
 
     case interpolation::LINEAR:
       return interpolate::linear<Result>(*(begin + idx.lower), *(begin + idx.higher), idx.fraction);

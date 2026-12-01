@@ -93,6 +93,10 @@ CUDF_HOST_DEVICE Floating convert_to_floating(Input input)
 {
   if constexpr (is_fixed_point<Input>()) {
     return convert_fixed_to_floating<Floating>(input);
+#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
+  } else if constexpr (cuda::std::is_same_v<Input, __int128_t>) {
+    return numeric::detail::convert_integral_to_floating<Floating>(input, numeric::scale_type{0});
+#endif
   } else {
     return static_cast<Floating>(input);
   }
