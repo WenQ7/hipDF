@@ -25,7 +25,40 @@
 # =============================================================================
 
 # This function finds hipcomp and sets any additional necessary environment variables.
+option(CUDF_USE_SYSTEM_HIPCOMP "Use the hipcomp CMake package supplied by the platform" OFF)
+
 function(find_and_configure_hipcomp)
+  if(CUDF_USE_SYSTEM_HIPCOMP)
+    find_package(hipcomp CONFIG REQUIRED)
+    include(CheckCXXSourceCompiles)
+    include(CMakePushCheckState)
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_LIBRARIES hipcomp::hipcomp)
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+    check_cxx_source_compiles([=[
+      extern "C" void hipcompBatchedZstdDecompressAsync();
+      extern "C" void hipcompBatchedZstdDecompressGetTempSize();
+      int main() {
+        hipcompBatchedZstdDecompressGetTempSize();
+        hipcompBatchedZstdDecompressAsync();
+      }
+    ]=] CUDF_SYSTEM_HIPCOMP_HAS_ZSTD)
+    cmake_pop_check_state()
+    if(NOT CUDF_SYSTEM_HIPCOMP_HAS_ZSTD)
+      set_property(SOURCE src/io/comp/nvcomp_adapter.cpp APPEND
+                   PROPERTY COMPILE_DEFINITIONS CUDF_SYSTEM_HIPCOMP_NO_ZSTD)
+    endif()
+    if(NOT TARGET nvcomp::nvcomp)
+      add_library(nvcomp::nvcomp ALIAS hipcomp::hipcomp)
+    endif()
+    if(CUDF_EXPORT_NVCOMP)
+      include(${rapids-cmake-dir}/export/package.cmake)
+      rapids_export_package(BUILD hipcomp cudf-exports)
+      rapids_export_package(INSTALL hipcomp cudf-exports)
+    endif()
+    set(CUDF_nvcomp_TARGET hipcomp::hipcomp PARENT_SCOPE)
+    return()
+  endif()
 
   include(${rapids-cmake-dir}/cpm/hipcomp.cmake)
   set(export_args)
