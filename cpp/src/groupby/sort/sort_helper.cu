@@ -158,37 +158,38 @@ sort_groupby_helper::index_vector const& sort_groupby_helper::group_offsets(
 
   auto const comparator = cudf::detail::row::equality::self_comparator{_keys, stream};
 
-  auto const sorted_order = key_sort_order(stream).data<size_type>();
-  decltype(group_offsets->begin()) result_end;
-
-  if (cudf::detail::has_nested_columns(_keys)) {
-    auto const d_key_equal = comparator.equal_to<true>(
-      cudf::nullate::DYNAMIC{cudf::has_nested_nulls(_keys)}, null_equality::EQUAL);
-    // Using a temporary buffer for intermediate transform results from the iterator containing
-    // the comparator speeds up compile-time significantly without much degradation in
-    // runtime performance over using the comparator directly in thrust::unique_copy.
-    auto result       = rmm::device_uvector<bool>(size, stream);
-    auto const itr    = cuda::counting_iterator<size_type>{0};
-    auto const row_eq = permuted_row_equality_comparator(d_key_equal, sorted_order);
-    auto const ufn    = cudf::detail::unique_copy_fn<decltype(itr), decltype(row_eq)>{
-      itr, duplicate_keep_option::KEEP_FIRST, row_eq, size - 1};
-    thrust::transform(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-                      itr,
-                      itr + size,
-                      result.begin(),
-                      ufn);
-    result_end = cudf::detail::copy_if(
-      itr, itr + size, result.begin(), group_offsets->begin(), cuda::std::identity{}, stream);
-  } else {
+  auto const find_group_starts = [&](auto sorted_order) {
+    if (cudf::detail::has_nested_columns(_keys)) {
+      auto const d_key_equal = comparator.equal_to<true>(
+        cudf::nullate::DYNAMIC{cudf::has_nested_nulls(_keys)}, null_equality::EQUAL);
+      // Precompute nested row comparisons to keep the compaction kernel small.
+      auto result       = rmm::device_uvector<bool>(size, stream);
+      auto const itr    = cuda::counting_iterator<size_type>{0};
+      auto const row_eq = permuted_row_equality_comparator(d_key_equal, sorted_order);
+      auto const ufn    = cudf::detail::unique_copy_fn<decltype(itr), decltype(row_eq)>{
+        itr, duplicate_keep_option::KEEP_FIRST, row_eq, size - 1};
+      thrust::transform(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                        itr,
+                        itr + size,
+                        result.begin(),
+                        ufn);
+      return cudf::detail::copy_if(
+        itr, itr + size, result.begin(), group_offsets->begin(), cuda::std::identity{}, stream);
+    }
     auto const d_key_equal = comparator.equal_to<false>(
       cudf::nullate::DYNAMIC{cudf::has_nested_nulls(_keys)}, null_equality::EQUAL);
-    result_end =
-      thrust::unique_copy(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
-                          cuda::counting_iterator<size_type>{0},
-                          cuda::counting_iterator<size_type>{size},
-                          group_offsets->begin(),
-                          permuted_row_equality_comparator(d_key_equal, sorted_order));
-  }
+    return thrust::unique_copy(
+      rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+      cuda::counting_iterator<size_type>{0},
+      cuda::counting_iterator<size_type>{size},
+      group_offsets->begin(),
+      permuted_row_equality_comparator(d_key_equal, sorted_order));
+  };
+
+  // For presorted keys, group offsets are already in input row order.
+  auto const result_end = is_presorted()
+                            ? find_group_starts(cuda::counting_iterator<size_type>{0})
+                            : find_group_starts(key_sort_order(stream).data<size_type>());
 
   auto const num_groups = cuda::std::distance(group_offsets->begin(), result_end);
   group_offsets->set_element_async(num_groups, size, stream);
@@ -308,10 +309,15 @@ sort_groupby_helper::column_ptr sort_groupby_helper::grouped_values(
 std::unique_ptr<table> sort_groupby_helper::unique_keys(rmm::cuda_stream_view stream,
                                                         rmm::device_async_resource_ref mr)
 {
-  auto idx_data = key_sort_order(stream).data<size_type>();
+  auto const& offsets = group_offsets(stream);
+  if (is_presorted()) {
+    return cudf::detail::gather(
+      _keys, offsets.begin(), offsets.end() - 1, out_of_bounds_policy::DONT_CHECK, stream, mr);
+  }
 
+  auto idx_data = key_sort_order(stream).data<size_type>();
   auto gather_map_it =
-    thrust::make_transform_iterator(group_offsets(stream).begin(),
+    thrust::make_transform_iterator(offsets.begin(),
                                     cuda::proclaim_return_type<size_type>(
                                       [idx_data] __device__(size_type i) { return idx_data[i]; }));
 
