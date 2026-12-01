@@ -27,6 +27,14 @@
 
 #include "cudf/nvcomp/snappy.h"
 
+#if HIPCOMP_MAJOR_VERSION == 2 && HIPCOMP_MINOR_VERSION < 3
+#define CUDF_HIPCOMP_LEGACY_22
+#define nvcompErrorCudaError hipcompErrorCudaError
+#define nvcompErrorInvalidValue hipcompErrorInvalidValue
+#define nvcompErrorNotSupported hipcompErrorNotSupported
+#define nvcompErrorCannotDecompress hipcompErrorCannotDecompress
+#endif
+
 #ifndef NVCOMP_MAJOR_VERSION
 #  define NVCOMP_MAJOR_VERSION HIPCOMP_MAJOR_VERSION
 #endif
@@ -138,10 +146,16 @@
 // DefaultOpts value constants. Map each split DefaultOpts the adapter uses to a
 // value-initialized instance of the hipcomp opts type that that algo's async/get-temp-size
 // signature expects.
+#if __has_include("hipcomp/deflate.h")
 #include "hipcomp/deflate.h"
+#endif
+#if __has_include("hipcomp/gzip.h")
 #include "hipcomp/gzip.h"
+#endif
 #include "hipcomp/snappy.h"
+#if __has_include("hipcomp/zstd.h")
 #include "hipcomp/zstd.h"
+#endif
 
 // Snappy / LZ4 use a single combined opts type for both directions.
 #ifndef nvcompBatchedSnappyCompressDefaultOpts

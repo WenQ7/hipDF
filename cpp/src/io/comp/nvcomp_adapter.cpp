@@ -123,8 +123,10 @@ namespace {
     // switch is non-exhaustive and every build of this TU warns:
     //   enumeration values 'hipcompErrorOutOfMemory' and 'hipcompInternalSkipped' not handled
     //   in switch [-Wswitch]
+#ifndef CUDF_HIPCOMP_LEGACY_22
     case hipcompStatus_t::hipcompErrorOutOfMemory: return "hipcompErrorOutOfMemory";
     case hipcompStatus_t::hipcompInternalSkipped: return "hipcompInternalSkipped";
+#endif
 #endif
 #if NVCOMP_VER_MAJOR >= 5 and NVCOMP_VER_MINOR >= 1
     case nvcompStatus_t::nvcompErrorBatchSizeTooLarge: return "nvcompErrorBatchSizeTooLarge";
@@ -182,18 +184,24 @@ auto batched_decompress_get_temp_size_async(compression_type compression,
     case compression_type::SNAPPY:
       return nvcompBatchedSnappyDecompressGetTempSize(
         num_chunks, max_uncompressed_chunk_bytes, temp_bytes);
+#ifndef CUDF_HIPCOMP_LEGACY_22
     case compression_type::ZSTD:
       return nvcompBatchedZstdDecompressGetTempSize(
         num_chunks, max_uncompressed_chunk_bytes, temp_bytes);
+#endif
     case compression_type::LZ4:
       return nvcompBatchedLZ4DecompressGetTempSize(
         num_chunks, max_uncompressed_chunk_bytes, temp_bytes);
+#ifndef CUDF_HIPCOMP_LEGACY_22
     case compression_type::DEFLATE:
       return nvcompBatchedDeflateDecompressGetTempSize(
         num_chunks, max_uncompressed_chunk_bytes, temp_bytes);
+#endif
+#ifndef CUDF_HIPCOMP_LEGACY_22
     case compression_type::GZIP:
       return nvcompBatchedGzipDecompressGetTempSize(
         num_chunks, max_uncompressed_chunk_bytes, temp_bytes);
+#endif
     default: UNSUPPORTED_COMPRESSION(compression);
   }
 #else
@@ -284,6 +292,7 @@ auto batched_decompress_async(compression_type compression,
                                                 stream.value());
 #endif
     }
+#ifndef CUDF_HIPCOMP_LEGACY_22
     case compression_type::ZSTD:
       return nvcompBatchedZstdDecompressAsync(device_compressed_chunk_ptrs,
                                               device_compressed_chunk_bytes,
@@ -298,6 +307,8 @@ auto batched_decompress_async(compression_type compression,
 #endif
                                               device_statuses,
                                               stream.value());
+#endif
+#ifndef CUDF_HIPCOMP_LEGACY_22
     case compression_type::DEFLATE:
       return nvcompBatchedDeflateDecompressAsync(device_compressed_chunk_ptrs,
                                                  device_compressed_chunk_bytes,
@@ -312,6 +323,7 @@ auto batched_decompress_async(compression_type compression,
 #endif
                                                  device_statuses,
                                                  stream.value());
+#endif
     case compression_type::LZ4:
       return nvcompBatchedLZ4DecompressAsync(device_compressed_chunk_ptrs,
                                              device_compressed_chunk_bytes,
@@ -326,6 +338,7 @@ auto batched_decompress_async(compression_type compression,
 #endif
                                              device_statuses,
                                              stream.value());
+#ifndef CUDF_HIPCOMP_LEGACY_22
     case compression_type::GZIP:
       return nvcompBatchedGzipDecompressAsync(device_compressed_chunk_ptrs,
                                               device_compressed_chunk_bytes,
@@ -340,6 +353,7 @@ auto batched_decompress_async(compression_type compression,
 #endif
                                               device_statuses,
                                               stream.value());
+#endif
     default: UNSUPPORTED_COMPRESSION(compression);
   }
 }
@@ -1100,11 +1114,16 @@ size_t compress_required_alignment(compression_type compression)
   // nvcompBatched<format>CompressGetRequiredAlignments and no nvcompAlignmentRequirements_t; it
   // exposes a single per-algorithm required-alignment constant.
   switch (compression) {
+#ifdef CUDF_HIPCOMP_LEGACY_22
+    case compression_type::SNAPPY:
+    case compression_type::LZ4: return alignof(uint64_t);
+#else
     case compression_type::GZIP: return hipcompGzipRequiredAlignment;
     case compression_type::DEFLATE: return hipcompDeflateRequiredAlignment;
     case compression_type::SNAPPY: return hipcompSnappyRequiredAlignment;
     case compression_type::ZSTD: return hipcompZstdRequiredAlignment;
     case compression_type::LZ4: return hipcompLZ4RequiredAlignment;
+#endif
     default: UNSUPPORTED_COMPRESSION(compression);
   }
 #else
@@ -1140,11 +1159,16 @@ size_t decompress_required_alignment(compression_type compression)
 #ifdef __HIP_PLATFORM_AMD__
   // NOTE(HIP/AMD): see compress_required_alignment; use the single hipcomp alignment constants.
   switch (compression) {
+#ifdef CUDF_HIPCOMP_LEGACY_22
+    case compression_type::SNAPPY:
+    case compression_type::LZ4: return alignof(uint64_t);
+#else
     case compression_type::GZIP: return hipcompGzipRequiredAlignment;
     case compression_type::DEFLATE: return hipcompDeflateRequiredAlignment;
     case compression_type::SNAPPY: return hipcompSnappyRequiredAlignment;
     case compression_type::ZSTD: return hipcompZstdRequiredAlignment;
     case compression_type::LZ4: return hipcompLZ4RequiredAlignment;
+#endif
     default: UNSUPPORTED_COMPRESSION(compression);
   }
 #else
