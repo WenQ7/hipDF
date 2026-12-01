@@ -468,7 +468,7 @@ struct page_to_string_size {
 
   __device__ constexpr inline size_t operator()(PageInfo const& page) const
   {
-    auto const chunk = chunks[page.chunk_idx];
+    auto const& chunk = chunks[page.chunk_idx];
 
     if (not is_string_col(chunk) || (page.flags & PAGEINFO_FLAGS_DICTIONARY) != 0) { return 0; }
     return page.str_bytes;

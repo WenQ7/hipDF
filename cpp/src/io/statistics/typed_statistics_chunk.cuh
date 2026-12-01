@@ -145,8 +145,14 @@ struct typed_statistics_chunk<T, true> {
   __device__ void reduce(T const& elem)
   {
     non_nulls++;
-    minimum_value = cuda::std::min<E>(minimum_value, detail::extrema_type<T>::convert(elem));
-    maximum_value = cuda::std::max<E>(maximum_value, detail::extrema_type<T>::convert(elem));
+    auto const value = detail::extrema_type<T>::convert(elem);
+    if constexpr (std::is_same_v<E, string_view>) {
+      minimum_value = has_minmax ? cuda::std::min<E>(minimum_value, value) : value;
+      maximum_value = has_minmax ? cuda::std::max<E>(maximum_value, value) : value;
+    } else {
+      minimum_value = cuda::std::min<E>(minimum_value, value);
+      maximum_value = cuda::std::max<E>(maximum_value, value);
+    }
     aggregate += detail::aggregation_type<T>::convert(elem);
     has_minmax = true;
   }
@@ -154,8 +160,16 @@ struct typed_statistics_chunk<T, true> {
   __device__ void reduce(statistics_chunk const& chunk)
   {
     if (chunk.has_minmax) {
-      minimum_value = cuda::std::min<E>(minimum_value, union_member::get<E>(chunk.min_value));
-      maximum_value = cuda::std::max<E>(maximum_value, union_member::get<E>(chunk.max_value));
+      if constexpr (std::is_same_v<E, string_view>) {
+        E const min_value = union_member::get<E>(chunk.min_value);
+        E const max_value = union_member::get<E>(chunk.max_value);
+        minimum_value = has_minmax ? cuda::std::min<E>(minimum_value, min_value) : min_value;
+        maximum_value = has_minmax ? cuda::std::max<E>(maximum_value, max_value) : max_value;
+        has_minmax = true;
+      } else {
+        minimum_value = cuda::std::min<E>(minimum_value, union_member::get<E>(chunk.min_value));
+        maximum_value = cuda::std::max<E>(maximum_value, union_member::get<E>(chunk.max_value));
+      }
     }
     if (chunk.has_sum) { aggregate += union_member::get<A>(chunk.sum); }
     non_nulls += chunk.non_nulls;
@@ -184,16 +198,30 @@ struct typed_statistics_chunk<T, false> {
   __device__ void reduce(T const& elem)
   {
     non_nulls++;
-    minimum_value = cuda::std::min<E>(minimum_value, detail::extrema_type<T>::convert(elem));
-    maximum_value = cuda::std::max<E>(maximum_value, detail::extrema_type<T>::convert(elem));
+    auto const value = detail::extrema_type<T>::convert(elem);
+    if constexpr (std::is_same_v<E, string_view>) {
+      minimum_value = has_minmax ? cuda::std::min<E>(minimum_value, value) : value;
+      maximum_value = has_minmax ? cuda::std::max<E>(maximum_value, value) : value;
+    } else {
+      minimum_value = cuda::std::min<E>(minimum_value, value);
+      maximum_value = cuda::std::max<E>(maximum_value, value);
+    }
     has_minmax    = true;
   }
 
   __device__ void reduce(statistics_chunk const& chunk)
   {
     if (chunk.has_minmax) {
-      minimum_value = cuda::std::min<E>(minimum_value, union_member::get<E>(chunk.min_value));
-      maximum_value = cuda::std::max<E>(maximum_value, union_member::get<E>(chunk.max_value));
+      if constexpr (std::is_same_v<E, string_view>) {
+        E const min_value = union_member::get<E>(chunk.min_value);
+        E const max_value = union_member::get<E>(chunk.max_value);
+        minimum_value = has_minmax ? cuda::std::min<E>(minimum_value, min_value) : min_value;
+        maximum_value = has_minmax ? cuda::std::max<E>(maximum_value, max_value) : max_value;
+        has_minmax = true;
+      } else {
+        minimum_value = cuda::std::min<E>(minimum_value, union_member::get<E>(chunk.min_value));
+        maximum_value = cuda::std::max<E>(maximum_value, union_member::get<E>(chunk.max_value));
+      }
     }
     non_nulls += chunk.non_nulls;
     null_count += chunk.null_count;
@@ -218,12 +246,63 @@ __inline__ __device__ typed_statistics_chunk<T, include_aggregate> block_reduce(
   using extrema_reduce = hipcub::BlockReduce<E, block_size>;
   using count_reduce   = hipcub::BlockReduce<uint32_t, block_size>;
 
-  output_chunk.minimum_value =
-    extrema_reduce(storage.template get<E>()).Reduce(output_chunk.minimum_value, cuda::minimum{});
-  __syncthreads();
-  output_chunk.maximum_value =
-    extrema_reduce(storage.template get<E>()).Reduce(output_chunk.maximum_value, cuda::maximum{});
-  __syncthreads();
+  if constexpr (std::is_same_v<E, string_view>) {
+    // Keep pointer/length pairs in shared memory with an explicit validity bit.
+    // Inactive lanes must not compare sentinel strings or pass them through a shuffle.
+    struct bounds {
+      char const* min_ptr;
+      char const* max_ptr;
+      size_type min_bytes;
+      size_type max_bytes;
+      bool valid;
+    };
+    static_assert((block_size & (block_size - 1)) == 0);
+    __shared__ bounds extrema[block_size];
+    auto const tid = threadIdx.x;
+    extrema[tid] = {nullptr, nullptr, 0, 0, output_chunk.has_minmax != 0};
+    if (output_chunk.has_minmax) {
+      extrema[tid].min_ptr = output_chunk.minimum_value.data();
+      extrema[tid].max_ptr = output_chunk.maximum_value.data();
+      extrema[tid].min_bytes = output_chunk.minimum_value.size_bytes();
+      extrema[tid].max_bytes = output_chunk.maximum_value.size_bytes();
+    }
+    __syncthreads();
+
+    for (auto width = block_size / 2; width > 0; width /= 2) {
+      if (tid < width) {
+        auto const right = extrema[tid + width];
+        auto left = extrema[tid];
+        if (right.valid) {
+          if (!left.valid) {
+            left = right;
+          } else {
+            if (E{right.min_ptr, right.min_bytes} < E{left.min_ptr, left.min_bytes}) {
+              left.min_ptr = right.min_ptr;
+              left.min_bytes = right.min_bytes;
+            }
+            if (E{right.max_ptr, right.max_bytes} > E{left.max_ptr, left.max_bytes}) {
+              left.max_ptr = right.max_ptr;
+              left.max_bytes = right.max_bytes;
+            }
+          }
+        }
+        extrema[tid] = left;
+      }
+      __syncthreads();
+    }
+    auto const result = extrema[0];
+    if (result.valid) {
+      output_chunk.minimum_value = E{result.min_ptr, result.min_bytes};
+      output_chunk.maximum_value = E{result.max_ptr, result.max_bytes};
+    }
+  } else {
+    output_chunk.minimum_value = extrema_reduce(storage.template get<E>())
+                                   .Reduce(output_chunk.minimum_value, cuda::minimum{});
+    __syncthreads();
+    output_chunk.maximum_value = extrema_reduce(storage.template get<E>())
+                                   .Reduce(output_chunk.maximum_value, cuda::maximum{});
+    __syncthreads();
+  }
   output_chunk.non_nulls =
     count_reduce(storage.template get<uint32_t>()).Sum(output_chunk.non_nulls);
   __syncthreads();
