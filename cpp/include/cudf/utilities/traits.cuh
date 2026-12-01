@@ -28,6 +28,10 @@ namespace CUDF_EXPORT cudf {
 template <typename T>
 constexpr inline bool has_atomic_support()
 {
+#ifdef CUDF_NO_128BIT_ATOMIC_RMW
+  // The gfx938 backend cannot lower 128-bit atomic min/max to device instructions.
+  if constexpr (sizeof(T) > 8) { return false; }
+#endif
   return cuda::std::atomic<T>::is_always_lock_free;
 }
 
