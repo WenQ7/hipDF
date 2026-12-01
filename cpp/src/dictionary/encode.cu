@@ -102,7 +102,7 @@ std::unique_ptr<column> encode(column_view const& input,
                     cuda::counting_iterator<size_type>{0},
                     cuda::counting_iterator<size_type>{input.size()},
                     d_indices.begin(),
-                    encode_fn{set_ref, *d_input});
+                    encode_fn<decltype(set_ref)>{set_ref, *d_input});
 
   auto keys_indices = rmm::device_uvector<size_type>(input.size(), stream);
   auto keys_end     = set.retrieve_all(keys_indices.begin(), stream.value());
