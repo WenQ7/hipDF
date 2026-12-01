@@ -1900,7 +1900,7 @@ SECTIONS
 INSERT AFTER .bss;
   ]=]
 )
-target_link_options(cudf PRIVATE "$<HOST_LINK:${CUDF_BINARY_DIR}/fatbin.ld>")
+target_link_options(cudf PRIVATE "$<HOST_LINK:LINKER:SHELL:-T ${CUDF_BINARY_DIR}/fatbin.ld>")
 
 add_library(cudf::cudf ALIAS cudf)
 
@@ -2265,3 +2265,13 @@ set(CPACK_PACKAGING_INSTALL_PREFIX
     CACHE PATH "Package install prefix."
 )
 include(CPack)
+
+option(CUDF_DTK_LOW_OPT_SORT "Use bounded optimization for DTK gfx938 sort kernels" OFF)
+if(CUDF_DTK_LOW_OPT_SORT AND CMAKE_HIP_ARCHITECTURES STREQUAL "gfx938")
+  set_property(SOURCE src/sort/sort.cu src/sort/stable_sort.cu APPEND PROPERTY COMPILE_OPTIONS -O0)
+endif()
+
+set(CUDF_DTK_LINK_WRAPPER "" CACHE FILEPATH "Optional host linker launcher for the DTK build")
+if(CUDF_DTK_LINK_WRAPPER)
+  set_property(TARGET cudf PROPERTY RULE_LAUNCH_LINK "/bin/bash ${CUDF_DTK_LINK_WRAPPER}")
+endif()

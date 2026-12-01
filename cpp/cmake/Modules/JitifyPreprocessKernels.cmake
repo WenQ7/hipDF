@@ -54,9 +54,10 @@ function(jit_preprocess_files)
     get_filename_component(jit_output_directory "${ARG_OUTPUT}" DIRECTORY)
     list(APPEND JIT_PREPROCESSED_FILES "${ARG_OUTPUT}")
 
-    set(CUDF_JITIFY_EXTRA_PREPROCESSING_FLAGS "")
+    set(CUDF_DTK_JIT_FLAGS "" CACHE STRING "Additional flags for a DTK HIPRTC build")
+    set(CUDF_JITIFY_EXTRA_PREPROCESSING_FLAGS ${CUDF_DTK_JIT_FLAGS})
     if(CUDF_USE_WARPSIZE_32)
-      set(CUDF_JITIFY_EXTRA_PREPROCESSING_FLAGS "-DCUDF_USE_WARPSIZE_32")
+      list(APPEND CUDF_JITIFY_EXTRA_PREPROCESSING_FLAGS "-DCUDF_USE_WARPSIZE_32")
     endif()
 
     # TODO(HIP/AMD): Use base output directory without the file's directory structure to avoid
@@ -73,7 +74,7 @@ function(jit_preprocess_files)
       VERBATIM
       COMMAND ${CMAKE_COMMAND} -E make_directory "${jit_output_directory}"
       COMMAND
-        "${CMAKE_COMMAND}" -E env LD_LIBRARY_PATH=${HIP_LIB_INSTALL_DIR}
+        "${CMAKE_COMMAND}" -E env --modify "LD_LIBRARY_PATH=path_list_prepend:${HIP_LIB_INSTALL_DIR}"
         $<TARGET_FILE:jitify_preprocess> ${ARG_FILE} -o ${ARG_OUTPUT_DIR} -i -std=c++20
         -D_FILE_OFFSET_BITS=64 # NOTE(HIP/AMD): -remove-unused-globals?
         -D__HIPCC_RTC__ -DCUDF_RUNTIME_JIT ${CUDF_JITIFY_EXTRA_PREPROCESSING_FLAGS}
