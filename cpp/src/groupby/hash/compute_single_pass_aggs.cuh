@@ -35,6 +35,13 @@
 #include "helpers.cuh"
 #include "output_utils.hpp"
 
+#ifdef CUDF_GFX938_SINGLE_GROUP_SUM
+#include <cudf/column/column_factories.hpp>
+#include <cudf/null_mask.hpp>
+#include <cudf/reduction/detail/reduction.hpp>
+#include <cudf/utilities/traits.hpp>
+#endif
+
 #include <cudf/detail/utilities/cuda.hpp>
 #include <cudf/detail/utilities/cuda_memcpy.hpp>
 #include <cudf/detail/utilities/vector_factories.hpp>
@@ -144,6 +151,27 @@ std::pair<rmm::device_uvector<size_type>, bool> compute_single_pass_aggs(
   if (needs_fallback) { return run_aggs_by_global_mem_kernel(); }
 
   auto unique_keys = extract_populated_keys(global_set, num_rows, stream, mr);
+
+#ifdef CUDF_GFX938_SINGLE_GROUP_SUM
+  // A single populated key and no excluded rows make this SUM a whole-column reduction.
+  // Use it only for grids that would revisit input rows in the shared-memory kernel.
+  if (unique_keys.size() == 1 && row_bitmask == nullptr && !has_compound_aggs &&
+      values.num_columns() == 1 && agg_kinds.front() == aggregation::SUM &&
+      cudf::is_floating_point(values.column(0).type()) &&
+      num_rows > grid_size * GROUPBY_BLOCK_SIZE) {
+    auto const input = values.column(0);
+    auto sum = cudf::reduction::detail::reduce(
+      input, *make_sum_aggregation<reduce_aggregation>(), input.type(), std::nullopt, stream, mr);
+    auto result = make_column_from_scalar(*sum, 1, stream, mr);
+    // The hash result retains a validity mask if there were any null input values,
+    // including when this group also contains non-null values.
+    if (input.has_nulls() && !result->nullable()) {
+      result->set_null_mask(create_null_mask(1, mask_state::ALL_VALID, stream, mr), 0);
+    }
+    cache->add_result(input, *aggs.front(), std::move(result));
+    return {std::move(unique_keys), false};
+  }
+#endif
 
   // Now, update the target indices for computing aggregations using the shared memory kernel.
   {

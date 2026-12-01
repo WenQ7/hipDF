@@ -1904,6 +1904,9 @@ target_link_options(cudf PRIVATE "$<HOST_LINK:LINKER:SHELL:-T ${CUDF_BINARY_DIR}
 
 if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx938")
   target_compile_definitions(cudf PUBLIC CUDF_NO_128BIT_ATOMIC_RMW)
+  set_property(SOURCE src/groupby/hash/compute_single_pass_aggs.cu
+                      src/groupby/hash/compute_single_pass_aggs_null.cu
+               APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX938_SINGLE_GROUP_SUM)
   # Select OneSweep earlier for large INT32 sorted-order indices on BW1101.
   set_property(SOURCE src/sort/sorted_order_radix.cu APPEND PROPERTY
                COMPILE_DEFINITIONS CUDF_INT32_RADIX_MERGE_LIMIT=524288)
