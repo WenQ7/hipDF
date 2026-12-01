@@ -156,8 +156,7 @@ struct DeviceCount {
  */
 struct DeviceMin {
   template <typename T>
-  CUDF_HOST_DEVICE inline auto operator()(T const& lhs, T const& rhs) const
-    -> decltype(numeric::detail::min(lhs, rhs))
+  CUDF_HOST_DEVICE inline T operator()(T const& lhs, T const& rhs) const
     requires(cudf::is_fixed_width<T>())
   {
     return numeric::detail::min(lhs, rhs);
@@ -214,8 +213,7 @@ struct DeviceMin {
  */
 struct DeviceMax {
   template <typename T>
-  CUDF_HOST_DEVICE inline auto operator()(T const& lhs, T const& rhs) const
-    -> decltype(numeric::detail::max(lhs, rhs))
+  CUDF_HOST_DEVICE inline T operator()(T const& lhs, T const& rhs) const
     requires(cudf::is_fixed_width<T>())
   {
     return numeric::detail::max(lhs, rhs);
