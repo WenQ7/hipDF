@@ -1,0 +1,50 @@
+--- a/include/cuda/__memory/address_space.h
++++ b/include/cuda/__memory/address_space.h
+@@ -51,6 +51,11 @@
+ #  include <nv/target>
+
+ #  include <cuda/std/__cccl/prologue.h>
++
++#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
++extern "C" __device__ bool __ockl_is_local_addr(const void*);
++extern "C" __device__ bool __ockl_is_private_addr(const void*);
++#endif
+
+ _CCCL_BEGIN_NAMESPACE_CUDA_DEVICE
+
+@@ -108,7 +113,11 @@
+       return static_cast<bool>(__ret);
+ #  else // ^^^ _CCCL_CUDA_COMPILER(NVCC, <, 12, 3) || _CCCL_CUDA_COMPILER(NVRTC, <, 12, 3) ^^^ /
+         // vvv !_CCCL_CUDA_COMPILER(NVCC, <, 12, 3) && !_CCCL_CUDA_COMPILER(NVRTC, <, 12, 3) vvv
++#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
++      bool __p = !::__ockl_is_local_addr(__ptr) && !::__ockl_is_private_addr(__ptr);
++#else
+       bool __p = static_cast<bool>(::__isGlobal(__ptr));
++#endif
+       if (__p)
+       {
+         _CCCL_ASSUME(__p);
+@@ -153,7 +162,11 @@
+       return static_cast<bool>(__ret);
+ #  else // ^^^ _CCCL_CUDA_COMPILER(NVCC, <, 13, 1) || _CCCL_CUDA_COMPILER(NVRTC, <, 13, 1) ^^^ /
+         // vvv !_CCCL_CUDA_COMPILER(NVCC) && !_CCCL_CUDA_COMPILER(NVRTC) vvv
++#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
++      bool __p = ::__ockl_is_private_addr(__ptr);
++#else
+       bool __p = static_cast<bool>(::__isLocal(__ptr));
++#endif
+       if (__p)
+       {
+         _CCCL_ASSUME(__p);
+@@ -225,7 +238,11 @@
+       return static_cast<bool>(__ret);
+ #  else // ^^^ _CCCL_CUDA_COMPILER(NVCC, <, 12, 3) || _CCCL_CUDA_COMPILER(NVRTC, <, 12, 3) ^^^ /
+         // vvv !_CCCL_CUDA_COMPILER(NVCC, <, 12, 3) && !_CCCL_CUDA_COMPILER(NVRTC, <, 12, 3) vvv
++#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
++      bool __p = ::__ockl_is_local_addr(__ptr);
++#else
+       bool __p = static_cast<bool>(::__isShared(__ptr));
++#endif
+       if (__p)
+       {
+         _CCCL_ASSUME(__p);

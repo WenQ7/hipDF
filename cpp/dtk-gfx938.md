@@ -26,6 +26,16 @@ Set `CPM_rmm_SOURCE` to that hipMM source path. Add
 compiling downstream consumers against these hipMM headers. The managed
 pool capability probe then returns false. Ordinary device pools are unaffected.
 
+For libhipcxx on gfx938, apply the matching address-space query patch:
+
+```sh
+git -C "$LIBHIPCXX_SOURCE" apply "$HIPDF_SOURCE/cpp/cmake/thirdparty/patches/libhipcxx_gfx938_address_space.diff"
+```
+
+Point `CPM_libhipcxx_SOURCE` at the resulting tree. This uses the DTK device
+library's local/private address predicates on gfx938; the compiler's CUDA-style
+address queries fail to lower on that target.
+
 Jitify looks up the HIPRTC library by the HIP SDK's major version. For DTK
 with HIP 7 headers and a `libhiprtc.so.1` runtime, provide a private
 `libhiprtc.so.7` symlink to that runtime on the preprocessor's and
