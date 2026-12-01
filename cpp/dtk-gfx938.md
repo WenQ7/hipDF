@@ -54,4 +54,32 @@ cases passed, followed by an independent PyArrow check of Parquet metadata.
 The cases include numeric operations, sorting, joins, nulls, strings and
 Parquet/ORC round trips. A separate device probe checked decimal128-to-double
 rounding on both sides of a tie, for positive and negative inputs.
-The upstream GoogleTest suite and Python bindings were not tested in this build.
+The follow-up DTK validation used the fixes in this branch and the private
+compatibility sources in `scripts/dtk-gfx938/`. The final shared library
+(SHA-256 `3ce9a36404729bba89a6404a474e39903fee212a79121cb21043b56b7d9737c2`)
+passed all 116 CTest executables after retrying one GroupBy lock timeout.
+Of 29,358 registered GoogleTest cases, 29,324 passed, 12 skipped at runtime
+and 22 were disabled upstream. All 39 application checks, the PyArrow metadata
+check and the 65 benchmark configurations completed.
+
+For JIT tests use the private HIPRTC forwarding library in place of the symlink
+described above. From the cpp directory, build it in a separate directory:
+
+```sh
+mkdir -p build-dtk-rtc
+g++ -std=c++17 -O2 -shared -fPIC -D__HIP_PLATFORM_AMD__ -I/opt/dtk/include \
+  scripts/dtk-gfx938/dtk-rtc.cpp -Wl,--no-as-needed /opt/dtk/lib/libhiprtc.so.1 \
+  -L/opt/dtk/lib -lamd_comgr -ldl -o build-dtk-rtc/libhiprtc.so.7
+export LD_LIBRARY_PATH="$PWD/build-dtk-rtc:${LD_LIBRARY_PATH:-}"
+```
+
+Python 3.12 passed imports of rmm, pylibcudf, cudf and hipdf, nullable filtering,
+grouped sums and a Parquet round trip. The DTK build used Cython 3.2.2 and
+`dtk-cython.py` as a CMake C++ compiler launcher with generated sources under
+`pybuild/`. The tested runtime used numba-hip 0.1.6, Numba 0.61.2 and Clang
+17 Python bindings. Apply `numba-dtk.patch` in that virtual environment's
+site-packages and set `NUMBA_HIP_LIBCLANG_FILE` to the DTK libclang and
+`NUMBA_HIP_CLANG_RESOURCE_DIR` to the result of
+`/opt/dtk/llvm/bin/clang -print-resource-dir`. This runtime combination is
+outside the upstream numba-hip minimum of 0.2.1. The Python smoke test covered
+DataFrame operations and I/O; Python UDF compilation was outside its scope.

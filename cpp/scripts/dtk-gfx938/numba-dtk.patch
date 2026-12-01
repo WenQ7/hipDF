@@ -1,0 +1,64 @@
+--- a/numba/hip/typing_lowering/hipdevicelib/__init__.py
++++ b/numba/hip/typing_lowering/hipdevicelib/__init__.py
+@@ -32,7 +32,7 @@
+ import os
+ import threading
+ 
+-import rocm.clang.cindex as ci
++import clang.cindex as ci
+ 
+ # isort: off
+ from rocm.llvm.config.llvm_config import (
+@@ -81,6 +81,9 @@
+             )
+             _ = ci.conf.get_cindex_library()  # try to create binding
+ 
++    if resource_dir := os.environ.get("NUMBA_HIP_CLANG_RESOURCE_DIR"):
++        _cparser.CParser.set_clang_res_dir(resource_dir)
++        return
+     _cparser.CParser.set_clang_res_dir(
+         _hipconfig.get_rocm_path(
+             (  # variant 1
+--- a/numba/hip/typing_lowering/hipdevicelib/cparser.py
++++ b/numba/hip/typing_lowering/hipdevicelib/cparser.py
+@@ -22,7 +22,7 @@
+ 
+ __author__ = "Advanced Micro Devices, Inc."
+ 
+-import rocm.clang.cindex as ci
++import clang.cindex as ci
+ 
+ 
+ def walk_cursors(root: ci.Cursor, postorder=False):
+--- a/numba/hip/typing_lowering/hipdevicelib/hipdevicelib.py
++++ b/numba/hip/typing_lowering/hipdevicelib/hipdevicelib.py
+@@ -41,7 +41,7 @@
+ 
+ import numba.core.imputils as imputils
+ import numba.core.typing.templates as typing_templates
+-import rocm.clang.cindex as ci
++import clang.cindex as ci
+ from hip import HIP_VERSION_TUPLE, ROCM_VERSION_TUPLE
+ from llvmlite import ir
+ from numba.core import cgutils, types
+--- a/numba/hip/typing_lowering/hipdevicelib/hipsource.py
++++ b/numba/hip/typing_lowering/hipdevicelib/hipsource.py
+@@ -34,7 +34,7 @@
+ import logging
+ import textwrap
+ 
+-import rocm.clang.cindex as ci
++import clang.cindex as ci
+ 
+ from . import cparser
+ 
+--- a/numba/hip/typing_lowering/hipdevicelib/typemaps.py
++++ b/numba/hip/typing_lowering/hipdevicelib/typemaps.py
+@@ -25,7 +25,7 @@
+ """Mappings from `clang.cindex.Type` to `numba.core.types` and `llvmlite.ir` types.
+ """
+ 
+-import rocm.clang.cindex as ci
++import clang.cindex as ci
+ from llvmlite import ir
+ from numba.core import types

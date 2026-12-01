@@ -66,6 +66,10 @@ namespace cudf {
     else if(arch_name=="gfx90a") {
       result = "+16-bit-insts,+atomic-buffer-global-pk-add-f16-insts,+atomic-fadd-rtn-insts,+ci-insts,+dl-insts,+dot1-insts,+dot10-insts,+dot2-insts,+dot3-insts,+dot4-insts,+dot5-insts,+dot6-insts,+dot7-insts,+dpp,+gfx8-insts,+gfx9-insts,+gfx90a-insts,+mai-insts,+s-memrealtime,+s-memtime-inst,+wavefrontsize64";
     }
+    else if (arch_name == "gfx938") {
+      // Target features emitted by DTK Clang for -mcpu=gfx938.
+      result = "+16-bit-insts,+atomic-fadd-rtn-insts,+atomic-fadd64-rtn-insts,+bowen-buffer-atomic-insts,+bowen-global-atomic-insts,+bowen-mls-insts,+ci-insts,+dl-insts,+dot1-insts,+dot10-insts,+dot2-insts,+dot7-insts,+dpp,+flat-address-space,+gfx8-insts,+gfx9-insts,+gfx938-insts,+hcu-bf16-insts,+hcu-ds-mask-insts,+hcu-ds-matrix-v1-insts,+hcu-ds-matrix-v2-insts,+hcu-ds-pack-insts,+hcu-fp8-insts,+hcu-mls-insts,+hcu-mmop4-insts,+hcu-tf32-insts,+kongming-ds-add-f64-insts,+s-memrealtime,+s-memtime-inst,+wavefrontsize64";
+    }
     else if(arch_name=="gfx940" || arch_name=="gfx941" || arch_name=="gfx942") {
       result = "+16-bit-insts,+atomic-buffer-global-pk-add-f16-insts,+atomic-ds-pk-add-16-insts,+atomic-fadd-rtn-insts,+atomic-flat-pk-add-16-insts,+atomic-global-pk-add-bf16-inst,+ci-insts,+dl-insts,+dot1-insts,+dot10-insts,+dot2-insts,+dot3-insts,+dot4-insts,+dot5-insts,+dot6-insts,+dot7-insts,+dpp,+fp8-insts,+gfx8-insts,+gfx9-insts,+gfx90a-insts,+gfx940-insts,+mai-insts,+s-memrealtime,+s-memtime-inst,+wavefrontsize64";
     }
@@ -79,7 +83,7 @@ namespace cudf {
       result = "+16-bit-insts,+atomic-buffer-global-pk-add-f16-insts,+atomic-buffer-pk-add-bf16-inst,+atomic-ds-pk-add-16-insts,+atomic-fadd-rtn-insts,+atomic-flat-pk-add-16-insts,+atomic-fmin-fmax-global-f32,+atomic-global-pk-add-bf16-inst,+ci-insts,+dl-insts,+dot10-insts,+dot11-insts,+dot12-insts,+dot7-insts,+dot8-insts,+dot9-insts,+dpp,+fp8-conversion-insts,+gfx10-3-insts,+gfx10-insts,+gfx11-insts,+gfx12-insts,+gfx8-insts,+gfx9-insts,+wavefrontsize32";
     }
     else {
-      CUDF_FAIL("Cannot determine LLVM IR target features for current architecture or an unsupported architecture is used (currently, only gfx908, gfx90a, gfx940, gfx941, gfx942, gfx950, gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1200 and gfx1201 are supported!).");
+      CUDF_FAIL("Cannot determine LLVM IR target features for current architecture or an unsupported architecture is used (currently, only gfx908, gfx90a, gfx938, gfx940, gfx941, gfx942, gfx950, gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1200 and gfx1201 are supported!).");
     }
     return result;
   }
@@ -95,7 +99,7 @@ namespace cudf {
     // Background: Some older hand-written or Numba-generated LLVM IR fixtures incorrectly mark
     // device UDF functions with the `noreturn` attribute even though they do return (ret void).
     // When that bitcode is linked and inlined into a JIT kernel, LLVM trusts the noreturn promise
-    // and treats everything after the UDF call—the result write-back and the grid-stride loop—as
+    // and treats everything after the UDF call鈥攖he result write-back and the grid-stride loop鈥攁s
     // unreachable, deleting it. The resulting miscompiled kernel dereferences garbage and triggers
     // a GPU memory-access fault.
     //
@@ -124,8 +128,9 @@ namespace cudf {
   }  // namespace
 
   std::string adapt_llvm_ir_attributes_for_current_arch(const std::string& llvm_ir) {
-    std::string target_features = get_llvm_ir_target_features_for_current_arch();
-    std::string target_cpu = "\"target-cpu\"=\"" + get_arch_name_of_current_device();
+    auto const arch = get_arch_name_of_current_device();
+    std::string target_features = get_llvm_ir_target_features_for_arch(arch);
+    std::string target_cpu = "\"target-cpu\"=\"" + arch;
 
     const std::regex target_feat_pattern("\"target-features\"=\"[^\"]+");
 
@@ -133,6 +138,13 @@ namespace cudf {
 
     std::string result = std::regex_replace(llvm_ir, target_feat_pattern, "\"target-features\"=\"" + target_features);
     result = std::regex_replace(result, target_cpu_pattern, target_cpu);
+
+    // DTK HIPRTC emits code object V5 for gfx938. Imported device-function IR
+    // must use the same module flag as the kernel that calls the function.
+    if (arch == "gfx938") {
+      static const std::regex code_object_version(R"(!"amdgpu_code_object_version", i32 [0-9]+)");
+      result = std::regex_replace(result, code_object_version, R"(!"amdgpu_code_object_version", i32 500)");
+    }
 
     // Strip noreturn attribute from all attribute groups to prevent miscompilation
     result = strip_noreturn_from_attribute_groups(result);

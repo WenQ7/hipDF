@@ -102,8 +102,8 @@ struct substring_from_fn {
   }
 };
 
-template <typename IndexIterator>
-CUDF_KERNEL void substring_from_kernel(column_device_view const d_strings,
+template <int block_size, typename IndexIterator>
+CUDF_KERNEL void __launch_bounds__(block_size) substring_from_kernel(column_device_view const d_strings,
                                        IndexIterator starts,
                                        IndexIterator stops,
                                        string_index_pair* d_output)
@@ -301,7 +301,7 @@ std::unique_ptr<column> compute_substrings_from_fn(strings_column_view const& in
     auto const threads =
       static_cast<cudf::thread_index_type>(input.size()) * cudf::detail::warp_size;
     auto const num_blocks = util::div_rounding_up_safe(threads, block_size);
-    substring_from_kernel<IndexIterator>
+    substring_from_kernel<block_size, IndexIterator>
       <<<num_blocks, block_size, 0, stream.value()>>>(*d_column, starts, stops, results.data());
   }
   return make_strings_column(results.begin(), results.end(), stream, mr);

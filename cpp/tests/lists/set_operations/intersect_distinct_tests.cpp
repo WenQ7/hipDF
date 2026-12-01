@@ -162,9 +162,9 @@ TEST_F(SetIntersectTest, StringTestsNonNull)
 
   // Trivial cases - empty input.
   {
-    auto const lhs      = strings_lists{strings_lists{}};
-    auto const rhs      = strings_lists{strings_lists{}};
-    auto const expected = strings_lists{strings_lists{}};
+    auto const lhs      = strings_lists({strings_lists{}});
+    auto const rhs      = strings_lists({strings_lists{}});
+    auto const expected = strings_lists({strings_lists{}});
 
     auto const results_sorted = set_intersect_sorted(lhs, rhs);
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *results_sorted);
@@ -174,7 +174,7 @@ TEST_F(SetIntersectTest, StringTestsNonNull)
   {
     auto const lhs      = strings_lists{"this", "is", "a", "string"};
     auto const rhs      = strings_lists{"aha", "bear", "blow", "heat"};
-    auto const expected = strings_lists{strings_lists{}};
+    auto const expected = strings_lists({strings_lists{}});
 
     auto const results_sorted = set_intersect_sorted(lhs, rhs);
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *results_sorted);
@@ -251,7 +251,7 @@ TEST_F(SetIntersectTest, StringTestsWithNullsUnequal)
       {"this", null, "is", "is", "is", "a", null, "string", null, "string"}, nulls_at({1, 6, 8})};
     auto const rhs =
       strings_lists{{"aha", null, "abc", null, "1111", null, "2222"}, nulls_at({1, 3, 5})};
-    auto const expected = strings_lists{strings_lists{}};
+    auto const expected = strings_lists({strings_lists{}});
 
     auto const results_sorted = set_intersect_sorted(lhs, rhs, NULL_UNEQUAL);
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *results_sorted);

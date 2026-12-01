@@ -1791,7 +1791,6 @@ CUDF_KERNEL void __launch_bounds__(block_size, 8)
       total_len /= dtype_len_out;
     }
 
-    if (t == 0) { s->cur = dst + total_len; }
     if (is_valid) {
       switch (physical_type) {
         case Type::INT32: [[fallthrough]];
@@ -1898,8 +1897,8 @@ CUDF_KERNEL void __launch_bounds__(block_size, 8)
             if (len != 0 and elem.data() != nullptr) {
               if (is_split_stream) {
                 auto const v_char_ptr = reinterpret_cast<uint8_t const*>(elem.data());
-                for (int i = 0; i < dtype_len_out; i++, pos += stride) {
-                  dst[pos] = v_char_ptr[i];
+                for (int i = 0; i < dtype_len_out; ++i) {
+                  dst[pos + static_cast<int64_t>(i) * stride] = v_char_ptr[i];
                 }
               } else {
                 memcpy(dst + pos, elem.data(), len);
@@ -1910,6 +1909,9 @@ CUDF_KERNEL void __launch_bounds__(block_size, 8)
         } break;
       }
     }
+    __syncthreads();
+    // Publish the next batch base after all wavefronts have used the current one.
+    if (t == 0) { s->cur = dst + total_len; }
     __syncthreads();
   }
 

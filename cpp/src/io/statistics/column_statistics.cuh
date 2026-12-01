@@ -225,7 +225,10 @@ struct merge_group_statistics_functor {
     for (uint32_t i = t; i < num_chunks; i += block_size) {
       chunk.reduce(chunks[i]);
     }
-    chunk.has_minmax = (chunk.minimum_value <= chunk.maximum_value);
+    // String reductions track validity as chunks are visited, including empty lanes.
+    if constexpr (!std::is_same_v<T, string_view>) {
+      chunk.has_minmax = (chunk.minimum_value <= chunk.maximum_value);
+    }
 
     chunk = block_reduce(chunk, storage);
 

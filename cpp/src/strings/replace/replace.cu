@@ -256,7 +256,7 @@ struct replace_parallel_chars_fn {
 };
 
 template <int64_t block_size, size_type bytes_per_thread>
-CUDF_KERNEL void count_targets_kernel(replace_parallel_chars_fn fn,
+CUDF_KERNEL void __launch_bounds__(block_size) count_targets_kernel(replace_parallel_chars_fn fn,
                                       int64_t chars_bytes,
                                       int64_t* d_output)
 {

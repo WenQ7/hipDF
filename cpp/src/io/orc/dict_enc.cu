@@ -36,13 +36,16 @@
 
 namespace cudf::io::orc::detail {
 
+constexpr int char_count_block_size = 256;
+
 /**
  * @brief Counts the number of characters in each rowgroup of each string column.
  */
-CUDF_KERNEL void rowgroup_char_counts_kernel(device_2dspan<size_type> char_counts,
-                                             device_span<orc_column_device_view const> orc_columns,
-                                             device_2dspan<rowgroup_rows const> rowgroup_bounds,
-                                             device_span<uint32_t const> str_col_indexes)
+CUDF_KERNEL void __launch_bounds__(char_count_block_size)
+  rowgroup_char_counts_kernel(device_2dspan<size_type> char_counts,
+                              device_span<orc_column_device_view const> orc_columns,
+                              device_2dspan<rowgroup_rows const> rowgroup_bounds,
+                              device_span<uint32_t const> str_col_indexes)
 {
   // Index of the column in the `str_col_indexes` array
   auto const str_col_idx = blockIdx.x % str_col_indexes.size();
@@ -75,15 +78,11 @@ void rowgroup_char_counts(device_2dspan<size_type> counts,
   auto const num_rowgroups = rowgroup_bounds.size().first;
   if (str_col_indexes.empty()) { return; }
 
-  int block_size    = 0;  // suggested thread count to use
-  int min_grid_size = 0;  // minimum block count required
-  CUDF_CUDA_TRY(
-    cudaOccupancyMaxPotentialBlockSize(&min_grid_size, &block_size, rowgroup_char_counts_kernel));
   auto const num_blocks =
-    cudf::util::div_rounding_up_unsafe<unsigned int>(num_rowgroups, block_size) *
+    cudf::util::div_rounding_up_unsafe<unsigned int>(num_rowgroups, char_count_block_size) *
     str_col_indexes.size();
 
-  rowgroup_char_counts_kernel<<<num_blocks, block_size, 0, stream.value()>>>(
+  rowgroup_char_counts_kernel<<<num_blocks, char_count_block_size, 0, stream.value()>>>(
     counts, orc_columns, rowgroup_bounds, str_col_indexes);
 }
 

@@ -539,12 +539,17 @@ TYPED_TEST(ListsColumnTest, ListsSlicedNonNestedEmpty)
   // Column of List<int>
   LCW list{{1, 2}, {}, {3, 4}, {8, 9}};
   // Column of 1 row, an empty List<int>
-  LCW expect{LCW{}};
+  auto expect = cudf::make_lists_column(
+    1,
+    cudf::test::fixed_width_column_wrapper<cudf::size_type>{0, 0}.release(),
+    cudf::make_empty_column(cudf::type_to_id<TypeParam>()),
+    0,
+    rmm::device_buffer{});
 
   auto sliced = cudf::slice(list, {1, 2}).front();
   auto result = std::make_unique<cudf::column>(sliced);
 
-  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expect, result->view());
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(*expect, result->view());
 }
 
 TYPED_TEST(ListsColumnTest, ListsSlicedNestedEmpty)

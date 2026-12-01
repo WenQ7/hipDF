@@ -354,9 +354,9 @@ TEST_F(ListBinarySearch, ListWithNulls)
       lcw{9.721175},         // 2
     };
 
-    auto const needles = lcw{
+    auto const needles = lcw({
       lcw{{null, 4.22671e+32}, null_at(0)},
-    };
+    });
 
     auto const expected = int32s_col{0};
     auto const [result_lower_bound, result_upper_bound] =
@@ -382,13 +382,13 @@ TEST_F(ListBinarySearch, ListWithNulls)
       lcw{},                    // 2
     };
 
-    auto const val1 = lcw{
+    auto const val1 = lcw({
       lcw{87},
-    };
+    });
 
-    auto const val2 = lcw{
+    auto const val2 = lcw({
       lcw{},
-    };
+    });
 
     cudf::table_view input{{col1, col2}};
     cudf::table_view values{{val1, val2}};

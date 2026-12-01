@@ -742,8 +742,8 @@ TYPED_TEST(Sort, WithListColumn)
           {{1, 2}, {3}, {4, 5}, {0, 6, 0}},
           {{7, 8}, {}},
           lcw{lcw{}, lcw{}, lcw{}},
-          lcw{lcw{}},
-          {lcw{10}},
+          lcw({lcw{}}),
+          lcw({lcw{10}}),
           lcw{}};
 
   auto expect = cudf::test::fixed_width_column_wrapper<cudf::size_type>{8, 6, 5, 3, 0, 1, 2, 4, 7};
@@ -784,8 +784,8 @@ TYPED_TEST(Sort, WithNullableListColumn)
     {{1, 2}, {3}, {4, 5}, {{0, 6, 0}, nulls_at({0})}},        // 4
     {{7, 8}, {}},                                             // 5
     lcw{lcw{}, lcw{}, lcw{}},                                 // 6
-    lcw{lcw{}},                                               // 7
-    {lcw{10}},                                                // 8
+    lcw({lcw{}}),                                               // 7
+    lcw({lcw{10}}),                                                // 8
     lcw{},                                                    // 9
     {{1, 2}, {3}, {4, 5}, {{0, 6, 0}, nulls_at({0, 2})}},     // 10
     {{1, 2}, {3}, {4, 5}, {{0, 7}, nulls_at({0})}},           // 11
@@ -815,7 +815,7 @@ TYPED_TEST(Sort, MoreLists)
     */
     lcw col{
       lcw{lcw{{0}, nulls_at({0})}, lcw{-21827}},  // 0
-      lcw{lcw{{0, 0}, nulls_at({0, 1})}}          // 1
+      lcw({lcw{{0, 0}, nulls_at({0, 1})}})          // 1
     };
     cudf::test::fixed_width_column_wrapper<int32_t> expected{{0, 1}};
     auto result = cudf::sorted_order(cudf::table_view({col}));
@@ -846,11 +846,11 @@ TYPED_TEST(Sort, MoreLists)
       [[[0, 0]], [[0, 0, 0, 0, 0, 0, 0, 0]], [[0]]] 4
     ]
     */
-    lcw col{lcw{lcw{lcw{0, 0, 0}}},
-            lcw{lcw{lcw{0}, lcw{0}, lcw{0}}},
-            lcw{lcw{lcw{0}}, lcw{lcw{0}}, lcw{lcw{0}}},
-            lcw{lcw{lcw{0, 0, 0}}, lcw{lcw{0}}, lcw{lcw{0}}},
-            lcw{lcw{lcw{0, 0}}, lcw{lcw{0, 0, 0, 0, 0, 0, 0, 0}}, lcw{lcw{0}}}};
+    lcw col{lcw({lcw({lcw{0, 0, 0}})}),
+            lcw({lcw{lcw{0}, lcw{0}, lcw{0}}}),
+            lcw{lcw({lcw{0}}), lcw({lcw{0}}), lcw({lcw{0}})},
+            lcw{lcw({lcw{0, 0, 0}}), lcw({lcw{0}}), lcw({lcw{0}})},
+            lcw{lcw({lcw{0, 0}}), lcw({lcw{0, 0, 0, 0, 0, 0, 0, 0}}), lcw({lcw{0}})}};
     cudf::test::fixed_width_column_wrapper<int32_t> expected{{2, 1, 4, 0, 3}};
     auto result = cudf::sorted_order(cudf::table_view({col}));
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *result);
@@ -925,8 +925,8 @@ TYPED_TEST(Sort, WithSlicedListColumn)
     {{1, 2}, {3}, {4, 5}, {{0, 6, 0}, nulls_at({0})}},        // 3
     {{7, 8}, {}},                                             // 4
     lcw{lcw{}, lcw{}, lcw{}},                                 // 5
-    lcw{lcw{}},                                               // 6
-    {lcw{10}},                                                // 7
+    lcw({lcw{}}),                                               // 6
+    lcw({lcw{10}}),                                                // 7
     lcw{},                                                    // 8
     {{1, 2}, {3}, {4, 5}, {{0, 6, 0}, nulls_at({0, 2})}},     // 9
     {{1, 2}, {3}, {4, 5}, {{0, 7}, nulls_at({0})}},           //

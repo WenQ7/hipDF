@@ -484,7 +484,7 @@ struct rsplit_ws_tokenizer_fn : base_ws_split_tokenizer<rsplit_ws_tokenizer_fn> 
  * @param d_output Result of the count
  */
 template <typename DelimiterFn, int64_t block_size, size_type bytes_per_thread>
-CUDF_KERNEL void count_delimiters_kernel(DelimiterFn delimiter_fn,
+CUDF_KERNEL void __launch_bounds__(block_size) count_delimiters_kernel(DelimiterFn delimiter_fn,
                                          int64_t chars_bytes,
                                          int64_t* d_output)
 {

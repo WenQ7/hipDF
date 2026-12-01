@@ -65,11 +65,7 @@
 #define NVCOMP_PATCH_VERSION NVCOMP_VER_PATCH
 #endif
 
-#if defined(CUDF_SYSTEM_HIPCOMP_NO_ZSTD)
-#define NVCOMP_HAS_ZSTD_DECOMP(MAJOR, MINOR, PATCH) false
-#else
 #define NVCOMP_HAS_ZSTD_DECOMP(MAJOR, MINOR, PATCH) (MAJOR > 2 or (MAJOR == 2 and MINOR >= 3))
-#endif
 
 #define NVCOMP_HAS_ZSTD_COMP(MAJOR, MINOR, PATCH) (MAJOR > 2 or (MAJOR == 2 and MINOR >= 4))
 
@@ -634,6 +630,15 @@ std::optional<std::string> is_compression_disabled_impl(compression_type compres
 
 std::optional<std::string> is_zstd_decomp_disabled(feature_status_parameters const& params)
 {
+#if defined(CUDF_SYSTEM_HIPCOMP_NO_ZSTD)
+  // The installed SDK can omit the API regardless of its advertised version.
+  // Explicit queries for other releases still use their version policy.
+  if (params.lib_major_version == NVCOMP_MAJOR_VERSION and
+      params.lib_minor_version == NVCOMP_MINOR_VERSION and
+      params.lib_patch_version == NVCOMP_PATCH_VERSION) {
+    return "The installed hipcomp library does not provide Zstandard decompression";
+  }
+#endif
   if (not NVCOMP_HAS_ZSTD_DECOMP(
         params.lib_major_version, params.lib_minor_version, params.lib_patch_version)) {
     return "nvCOMP 2.3 or newer is required for Zstandard decompression";
@@ -819,7 +824,7 @@ auto batched_decompress_get_temp_size(compression_type compression, Args&&... ar
     case compression_type::SNAPPY:
       return nvcompBatchedSnappyDecompressGetTempSize(std::forward<Args>(args)...);
     case compression_type::ZSTD:
-#if NVCOMP_HAS_ZSTD_DECOMP(NVCOMP_MAJOR_VERSION, NVCOMP_MINOR_VERSION, NVCOMP_PATCH_VERSION)
+#if !defined(CUDF_SYSTEM_HIPCOMP_NO_ZSTD) && NVCOMP_HAS_ZSTD_DECOMP(NVCOMP_MAJOR_VERSION, NVCOMP_MINOR_VERSION, NVCOMP_PATCH_VERSION)
       return nvcompBatchedZstdDecompressGetTempSize(std::forward<Args>(args)...);
 #else
       CUDF_FAIL("Decompression error: " +

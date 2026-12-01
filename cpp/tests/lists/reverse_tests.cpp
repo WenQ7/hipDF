@@ -53,7 +53,7 @@ TEST_F(ListsReverseTest, EmptyInput)
 
   // Empty nested lists.
   {
-    auto const input   = ints_lists{ints_lists{ints_lists{}}, ints_lists{}, ints_lists{}};
+    auto const input   = ints_lists{ints_lists({ints_lists{}}), ints_lists{}, ints_lists{}};
     auto const results = cudf::lists::reverse(cudf::lists_column_view(input));
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(input, *results);
   }
@@ -78,7 +78,7 @@ TYPED_TEST(ListsReverseTypedTest, SimpleInputNoNulls)
   }
 
   {
-    auto const expected = lists_col{lists_col{}};
+    auto const expected = lists_col({lists_col{}});
     auto const input    = cudf::slice(input_original, {2, 3})[0];
     auto const results  = cudf::lists::reverse(cudf::lists_column_view(input));
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *results);

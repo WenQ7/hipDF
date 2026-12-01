@@ -233,7 +233,7 @@ TYPED_TEST(ListGetFixedWidthValueTest, NestedGetNonNullNonEmpty)
   LCW col{
     LCW{LCW{1, 2}, LCW{34}},
     LCW{},
-    LCW{LCW{1}},
+    LCW({LCW{1}}),
     LCW{LCW{42}, LCW{10}}
   };
   // clang-format on
@@ -257,7 +257,7 @@ TYPED_TEST(ListGetFixedWidthValueTest, NestedGetNonNullNonEmptyPreserveNull)
   LCW col{
     LCW{LCW{1, 2}, LCW{34}},
     LCW{},
-    LCW{LCW{1}},
+    LCW({LCW{1}}),
     LCW({LCW{42}, LCW{10}, LCW({1, 3, 2}, this->nth_valid(1))}, valid.begin())
   };
   // clang-format on
@@ -279,7 +279,7 @@ TYPED_TEST(ListGetFixedWidthValueTest, NestedGetNonNullEmpty)
   LCW col{
     LCW{LCW{1, 2}, LCW{34}},
     LCW{},
-    LCW{LCW{1}},
+    LCW({LCW{1}}),
     LCW{LCW{42}, LCW{10}}
   };
   // clang-format on
@@ -305,7 +305,7 @@ TYPED_TEST(ListGetFixedWidthValueTest, NestedGetNull)
     {
       LCW{LCW{1, 2}, LCW{34}},
       LCW{},
-      LCW{LCW{1}},
+      LCW({LCW{1}}),
       LCW{LCW{42}, LCW{10}}
     }, valid.begin());
   // clang-format on
@@ -382,7 +382,7 @@ TEST_F(ListGetStringValueTest, NestedGetNonNullNonEmpty)
 
   // clang-format off
   LCW col{
-    LCW{LCW{"aaa", "Héllo"}},
+    LCW({LCW{"aaa", "Héllo"}}),
     LCW{},
     LCW{LCW{""}, LCW({"string", "str2", "xyz"}, this->nth_valid(0))},
     LCW{LCW{"42"}, LCW{"21"}}
@@ -405,7 +405,7 @@ TEST_F(ListGetStringValueTest, NestedGetNonNullNonEmptyPreserveNull)
   std::vector<cudf::valid_type> valid{0, 1, 1};
   // clang-format off
   LCW col{
-    LCW{LCW{"aaa", "Héllo"}},
+    LCW({LCW{"aaa", "Héllo"}}),
     LCW{},
     LCW({LCW{""}, LCW{"cc"}, LCW({"string", "str2", "xyz"}, this->nth_valid(0))}, valid.begin()),
     LCW{LCW{"42"}, LCW{"21"}}
@@ -428,8 +428,8 @@ TEST_F(ListGetStringValueTest, NestedGetNonNullEmpty)
 
   // clang-format off
   LCW col{
-    LCW{LCW{"aaa", "Héllo"}},
-    LCW{LCW{""}},
+    LCW({LCW{"aaa", "Héllo"}}),
+    LCW({LCW{""}}),
     LCW{LCW{"42"}, LCW{"21"}},
     LCW{}
   };
@@ -456,8 +456,8 @@ TEST_F(ListGetStringValueTest, NestedGetNull)
   // clang-format off
   LCW col(
     {
-      LCW{LCW{"aaa", "Héllo"}},
-      LCW{LCW{""}},
+      LCW({LCW{"aaa", "Héllo"}}),
+      LCW({LCW{""}}),
       LCW{LCW{"42"}, LCW{"21"}},
       LCW{}
     }, valid.begin());
@@ -799,7 +799,7 @@ TYPED_TEST(StructGetValueTestTyped, mixed_types_valid)
   cudf::test::fixed_width_column_wrapper<TypeParam> ef1{3};
   cudf::test::strings_column_wrapper ef2{"c"};
   cudf::test::dictionary_column_wrapper<TypeParam, int32_t> ef3{24};
-  LCW ef4{LCW{10}};
+  LCW ef4({LCW{10}});
 
   // keys need to match so dictionaries can be compared
   auto def3 = cudf::dictionary::set_keys(cudf::dictionary_column_view(ef3),

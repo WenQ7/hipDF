@@ -780,7 +780,7 @@ void split_lists(SplitFunc Split, CompareFunc Compare, bool split = true)
       expected.push_back(LCW{{1, 2, 3}});
       expected.push_back(LCW{{4, 5}, {6}, {7, 8}});
       expected.push_back(LCW{{9, 10, 11}});
-      expected.push_back(LCW{LCW{}});
+      expected.push_back(LCW({LCW{}}));
       expected.push_back(LCW{LCW{}, {-1, -2, -3, -4, -5}, {-10}});
       expected.push_back(LCW{{-100, -200}});
 
@@ -800,10 +800,10 @@ void split_lists(SplitFunc Split, CompareFunc Compare, bool split = true)
   {
     cudf::test::lists_column_wrapper<T> list{{{1, 2, 3}, {4, 5}},
                                              {LCW{}, LCW{}, {7, 8}, LCW{}},
-                                             {LCW{6}},
+                                             LCW({LCW{6}}),
                                              {{7, 8}, {9, 10, 11}, LCW{}},
                                              {LCW{}, {-1, -2, -3, -4, -5}},
-                                             {LCW{}},
+                                             LCW({LCW{}}),
                                              {{-10}, {-100, -200}}};
 
     if (split) {
@@ -811,9 +811,9 @@ void split_lists(SplitFunc Split, CompareFunc Compare, bool split = true)
 
       std::vector<cudf::test::lists_column_wrapper<T>> expected;
       expected.push_back(LCW{{{1, 2, 3}, {4, 5}}});
-      expected.push_back(LCW{{LCW{}, LCW{}, {7, 8}, LCW{}}, {LCW{6}}});
+      expected.push_back(LCW{{LCW{}, LCW{}, {7, 8}, LCW{}}, LCW({LCW{6}})});
       expected.push_back(LCW{{{7, 8}, {9, 10, 11}, LCW{}}});
-      expected.push_back(LCW{{LCW{}, {-1, -2, -3, -4, -5}}, {LCW{}}, {{-10}, {-100, -200}}});
+      expected.push_back(LCW{{LCW{}, {-1, -2, -3, -4, -5}}, LCW({LCW{}}), {{-10}, {-100, -200}}});
 
       auto result = Split(list, splits);
       EXPECT_EQ(expected.size(), result.size());
@@ -856,7 +856,7 @@ void split_lists_with_nulls(SplitFunc Split, CompareFunc Compare, bool split = t
       expected.push_back(LCW{{1, 2, 3}});
       expected.push_back(LCW{{4, 5}, {6}, {{7, 8}, valids}});
       expected.push_back(LCW{{9, 10, 11}});
-      expected.push_back(LCW{LCW{}});
+      expected.push_back(LCW({LCW{}}));
       expected.push_back(LCW{LCW{}, {{-1, -2, -3, -4, -5}, valids}, {-10}});
       expected.push_back(LCW{{{-100, -200}, valids}});
 
@@ -879,7 +879,7 @@ void split_lists_with_nulls(SplitFunc Split, CompareFunc Compare, bool split = t
                                              {{{6}}},
                                              {{{7, 8}, {{9, 10, 11}, valids}, LCW{}}, valids},
                                              {{LCW{}, {-1, -2, -3, -4, -5}}, valids},
-                                             {LCW{}},
+                                             LCW({LCW{}}),
                                              {{-10}, {-100, -200}}};
 
     if (split) {
@@ -890,7 +890,7 @@ void split_lists_with_nulls(SplitFunc Split, CompareFunc Compare, bool split = t
       expected.push_back(LCW{{{LCW{}, LCW{}, {7, 8}, LCW{}}, valids}, {{{6}}}});
       expected.push_back(LCW{{{{7, 8}, {{9, 10, 11}, valids}, LCW{}}, valids}});
       expected.push_back(
-        LCW{{{LCW{}, {-1, -2, -3, -4, -5}}, valids}, {LCW{}}, {{-10}, {-100, -200}}});
+        LCW{{{LCW{}, {-1, -2, -3, -4, -5}}, valids}, LCW({LCW{}}), {{-10}, {-100, -200}}});
 
       auto result = Split(list, splits);
       EXPECT_EQ(expected.size(), result.size());
@@ -1102,7 +1102,7 @@ void split_nested_struct_of_list(SplitFunc Split, CompareFunc Compare, bool spli
                                                 LCW{},
                                                 {{8}, {10, 9, 8, 7, 6, 5}},
                                                 {{5, 6}, LCW{}, {8}},
-                                                {LCW{-3, 4, -5}}},
+                                                LCW({LCW{-3, 4, -5}})},
                                                list_validity.begin());
 
   // Assemble struct column.
@@ -1127,7 +1127,7 @@ void split_nested_struct_of_list(SplitFunc Split, CompareFunc Compare, bool spli
                                   {{8}, {10, 9, 8, 7, 6, 5}},
                                   {{5, 6}, LCW{}, {8}}},
                                  ex_v.begin()));
-    expected_lists.push_back(LCW({{LCW{-3, 4, -5}}}));
+    expected_lists.push_back(LCW({LCW({LCW{-3, 4, -5}})}));
 
     auto expected_struct_validity = create_expected_validity(splits, struct_validity);
     EXPECT_EQ(expected_names.size(), result.size());
@@ -2114,7 +2114,7 @@ TEST_F(ContiguousSplitTableCornerCases, PreSplitTable)
                                              {{{6}}},  // NOLINT
                                              {{{7, 8}, LCW{}, {{9, 10, 11}, valids}}, valids},
                                              {{{-1, -2, -3, -4, -5}, LCW{}}, valids},
-                                             {LCW{}},
+                                             LCW({LCW{}}),
                                              {{-10}, {-100, -200}}};
 
   cudf::test::strings_column_wrapper col1{

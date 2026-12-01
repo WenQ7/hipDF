@@ -60,7 +60,7 @@ TYPED_TEST(ConcatenateListElementsTypedTest, SimpleInputNoNull)
   using ListsCol = cudf::test::lists_column_wrapper<TypeParam>;
 
   auto row0           = ListsCol{{1, 2}, {3}, {4, 5, 6}};
-  auto row1           = ListsCol{ListsCol{}};
+  auto row1           = ListsCol({ListsCol{}});
   auto row2           = ListsCol{{7, 8}, {9, 10}};
   auto const col      = build_lists_col(row0, row1, row2);
   auto const results  = cudf::lists::concatenate_list_elements(col);
@@ -73,17 +73,17 @@ TYPED_TEST(ConcatenateListElementsTypedTest, SimpleInputNestedManyLevelsNoNull)
   using ListsCol = cudf::test::lists_column_wrapper<TypeParam>;
 
   auto row00 = ListsCol{{1, 2}, {3}, {4, 5, 6}};
-  auto row01 = ListsCol{ListsCol{}};
+  auto row01 = ListsCol({ListsCol{}});
   auto row02 = ListsCol{{7, 8}, {9, 10}};
   auto row0  = build_lists_col(row00, row01, row02);
 
   auto row10 = ListsCol{{1, 2}, {3}, {4, 5, 6}};
-  auto row11 = ListsCol{ListsCol{}};
+  auto row11 = ListsCol({ListsCol{}});
   auto row12 = ListsCol{{7, 8}, {9, 10}};
   auto row1  = build_lists_col(row10, row11, row12);
 
   auto row20 = ListsCol{{1, 2}, {3}, {4, 5, 6}};
-  auto row21 = ListsCol{ListsCol{}};
+  auto row21 = ListsCol({ListsCol{}});
   auto row22 = ListsCol{{7, 8}, {9, 10}};
   auto row2  = build_lists_col(row20, row21, row22);
 
@@ -172,17 +172,17 @@ TYPED_TEST(ConcatenateListElementsTypedTest, SimpleInputNestedManyLevelsWithNull
   using ListsCol = cudf::test::lists_column_wrapper<TypeParam>;
 
   auto row00 = ListsCol{{1, 2}, {3}, {4, 5, 6}};
-  auto row01 = ListsCol{ListsCol{}}; /*NULL*/
+  auto row01 = ListsCol({ListsCol{}}); /*NULL*/
   auto row02 = ListsCol{{7, 8}, {9, 10}};
   auto row0  = ListsCol{{std::move(row00), std::move(row01), std::move(row02)}, null_at(1)};
 
   auto row10 = ListsCol{{{1, 2}, {3}, {4, 5, 6} /*NULL*/}, null_at(2)};
-  auto row11 = ListsCol{ListsCol{}};
+  auto row11 = ListsCol({ListsCol{}});
   auto row12 = ListsCol{{7, 8}, {9, 10}};
   auto row1  = build_lists_col(row10, row11, row12);
 
   auto row20 = ListsCol{{1, 2}, {3}, {4, 5, 6}};
-  auto row21 = ListsCol{ListsCol{}};
+  auto row21 = ListsCol({ListsCol{}});
   auto row22 = ListsCol{ListsCol{{null, 8}, null_at(0)}, {9, 10}};
   auto row2  = build_lists_col(row20, row21, row22);
 
@@ -203,7 +203,7 @@ TYPED_TEST(ConcatenateListElementsTypedTest, SimpleInputNestedManyLevelsWithNull
     auto const results = cudf::lists::concatenate_list_elements(
       col, cudf::lists::concatenate_null_policy::NULLIFY_OUTPUT_ROW);
     auto const expected =
-      ListsCol{{ListsCol{ListsCol{}}, /*NULL*/
+      ListsCol{{ListsCol({ListsCol{}}), /*NULL*/
                 ListsCol{{{1, 2}, {3}, {} /*NULL*/, {}, {7, 8}, {9, 10}}, null_at(2)},
                 ListsCol{{1, 2}, {3}, {4, 5, 6}, {}, ListsCol{{null, 8}, null_at(0)}, {9, 10}}},
                null_at(0)};
@@ -334,8 +334,8 @@ TYPED_TEST(ConcatenateListElementsTypedTest, SlicedColumnsInputWithNulls)
                        ListsCol{},
                        ListsCol{{7, null}, null_at(1)}};
   auto row2 = ListsCol{ListsCol{7, 7, 7}, ListsCol{{7, 8, null, 0}, null_at(2)}, ListsCol{1}};
-  auto row3 = ListsCol{ListsCol{9, 10, 11}};
-  auto row4 = ListsCol{ListsCol{}};
+  auto row3 = ListsCol({ListsCol{9, 10, 11}});
+  auto row4 = ListsCol({ListsCol{}});
   auto row5 = ListsCol{ListsCol{{12, null, 14, 15}, null_at(1)}, ListsCol{16}, ListsCol{17}};
   auto const col_original = build_lists_col(row0, row1, row2, row3, row4, row5);
 
@@ -807,10 +807,10 @@ TEST_F(ConcatenateListElementsTest, EmptyInnerListColumnChildSizeOne)
   // list<list<int32>> with 1 outer row containing 1 empty inner list: [[]]
   // child.size() == 1; the new guard does not apply here.
   // Use build_lists_col to create a proper list<list<int32>> (2-level nesting).
-  auto inner          = IntListsCol{IntListsCol{}};  // list<int32> with 1 empty row
+  auto inner          = IntListsCol({IntListsCol{}});  // list<int32> with 1 empty row
   auto const col      = build_lists_col(inner);      // list<list<int32>> with 1 outer row: [[]]
   auto const results  = cudf::lists::concatenate_list_elements(col);
-  auto const expected = IntListsCol{IntListsCol{}};  // list<int32> with 1 empty row: [[]] → []
+  auto const expected = IntListsCol({IntListsCol{}});  // list<int32> with 1 empty row: [[]] → []
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *results, verbosity);
 }
 
@@ -827,7 +827,7 @@ TEST_F(ConcatenateListElementsTest, EmptyInnerListColumnChildSizeZero)
   auto const col = cudf::make_lists_column(1, offsets.release(), std::move(inner_col), 0, {});
 
   auto const results  = cudf::lists::concatenate_list_elements(*col);
-  auto const expected = IntListsCol{IntListsCol{}};
+  auto const expected = IntListsCol({IntListsCol{}});
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, *results, verbosity);
 }
 

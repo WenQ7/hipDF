@@ -255,7 +255,7 @@ TYPED_TEST(GroupbyMergeListsTypedTest, InputHasListsOfLists)
   };
   auto const lists3 = lists_col{
     lists_col{lists_col{14}, lists_col{15, 16, 17, 18}},             // key = 2
-    lists_col{lists_col{}},                                          // key = 3
+    lists_col({lists_col{}}),                                          // key = 3
     lists_col{lists_col{17, 18, 19, 20, 21}, lists_col{18, 19, 20}}  // key = 4
   };
 

@@ -126,8 +126,8 @@ TEST_F(ListOverlapTest, StringTestsNonNull)
 
   // Trivial cases - empty input.
   {
-    auto const lhs      = strings_lists{strings_lists{}};
-    auto const rhs      = strings_lists{strings_lists{}};
+    auto const lhs      = strings_lists({strings_lists{}});
+    auto const rhs      = strings_lists({strings_lists{}});
     auto const expected = bools_col{0};
 
     auto const results = cudf::lists::have_overlap(lists_cv{lhs}, lists_cv{rhs});

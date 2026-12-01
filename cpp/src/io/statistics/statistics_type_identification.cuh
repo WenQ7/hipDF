@@ -223,7 +223,7 @@ template <typename T>
 __inline__ __device__ constexpr T minimum_identity()
 {
   if constexpr (std::is_same_v<T, string_view>) {
-    return string_view::max();
+    return string_view{};
   } else if constexpr (std::is_same_v<T, byte_array_view>) {
     return byte_array_view::max();
   }
@@ -234,7 +234,7 @@ template <typename T>
 __inline__ __device__ constexpr T maximum_identity()
 {
   if constexpr (std::is_same_v<T, string_view>) {
-    return string_view::min();
+    return string_view{};
   } else if constexpr (std::is_same_v<T, byte_array_view>) {
     return byte_array_view::min();
   }

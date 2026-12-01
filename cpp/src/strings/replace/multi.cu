@@ -289,7 +289,7 @@ constexpr size_type bytes_per_thread = 4;    // bytes processed per thread
  * @param chars_bytes Number of bytes in the strings column
  * @param d_output Result of the count
  */
-CUDF_KERNEL void count_targets(replace_multi_parallel_fn fn, int64_t chars_bytes, int64_t* d_output)
+CUDF_KERNEL void __launch_bounds__(block_size) count_targets(replace_multi_parallel_fn fn, int64_t chars_bytes, int64_t* d_output)
 {
   auto const idx      = cudf::detail::grid_1d::global_thread_id();
   auto const byte_idx = static_cast<int64_t>(idx) * bytes_per_thread;

@@ -204,8 +204,8 @@ __device__ cuda::std::pair<bool, size_type> compare_literal(char const* target_i
  * @param d_escape The escape character
  * @param results The output of boolean values
  */
-template <typename PatternIterator>
-CUDF_KERNEL void like_kernel(column_device_view d_strings,
+template <int block_size, typename PatternIterator>
+CUDF_KERNEL void __launch_bounds__(block_size) like_kernel(column_device_view d_strings,
                              PatternIterator pattern_itr,
                              string_view d_escape,
                              bool* results)
@@ -380,7 +380,7 @@ std::unique_ptr<column> like(strings_column_view const& input,
     constexpr thread_index_type block_size = 512;
     constexpr thread_index_type warp_size  = cudf::detail::warp_size;
     auto const grid = cudf::detail::grid_1d(input.size() * warp_size, block_size);
-    like_kernel<<<grid.num_blocks, grid.num_threads_per_block, 0, stream>>>(
+    like_kernel<block_size><<<grid.num_blocks, grid.num_threads_per_block, 0, stream>>>(
       *d_strings, patterns_itr, d_escape, results->mutable_view().data<bool>());
   }
 

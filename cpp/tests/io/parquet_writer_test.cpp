@@ -894,18 +894,17 @@ TEST_F(ParquetWriterTest, CheckColumnIndexTruncation)
                      // max 4-byte UTF8 (U+1FFFFF). should not truncate
                      "\xf7\xbf\xbf\xbf\xf7\xbf\xbf\xbf\xf7\xbf\xbf\xbf"};
 
-  // NOTE: UTF8 min is initialized with 0xf7bfbfbf. Binary values larger
-  // than that will not become minimum value (when written as UTF-8).
+  // Even for non-Unicode inputs, the minimum comes from the column data.
   std::array truncated_min{"yyyyyyyy",
                            "\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f",
-                           "\xf7\xbf\xbf\xbf",
+                           "\xff\xff\xff\xff\xff\xff\xff\xff",
                            "éééé",
                            "߿߿߿߿",
                            "ࠀࠀ",
                            "\xef\xbf\xbf\xef\xbf\xbf",
                            "𐀀𐀀",
                            "\xf4\x8f\xbf\xbf\xf4\x8f\xbf\xbf",
-                           "\xf7\xbf\xbf\xbf"};
+                           "\xf7\xbf\xbf\xbf\xf7\xbf\xbf\xbf"};
 
   std::array truncated_max{"yyyyyyyz",
                            "\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x80",
@@ -964,6 +963,8 @@ TEST_F(ParquetWriterTest, CheckColumnIndexTruncation)
       EXPECT_TRUE(compare_binary(ci.max_values[0], stats.max_value.value(), ptype, ctype) >= 0);
 
       // check that truncated values == expected
+      ASSERT_EQ(ci.min_values[0].size(), std::string_view(truncated_min[c]).size());
+      ASSERT_EQ(ci.max_values[0].size(), std::string_view(truncated_max[c]).size());
       EXPECT_EQ(memcmp(ci.min_values[0].data(), truncated_min[c], ci.min_values[0].size()), 0);
       EXPECT_EQ(memcmp(ci.max_values[0].data(), truncated_max[c], ci.max_values[0].size()), 0);
     }

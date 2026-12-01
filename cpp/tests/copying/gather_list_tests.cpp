@@ -131,19 +131,19 @@ TYPED_TEST(GatherTestListTyped, GatherNested)
   {
     LCW<T> list{{{{2, 3}, {4, 5}}, {{6, 7, 8}, {9, 10, 11}, {12, 13, 14}}},
                 {{{15, 16}, {17, 18}, {17, 18}, {17, 18}, {17, 18}}},
-                {{LCW<T>{0}}},
+                LCW<T>({LCW<T>({LCW<T>{0}})}),
                 {{{10}, {20, 30, 40, 50}, {60, 70, 80}},
                  {{0, 1, 3}, {5}},
                  {{11, 12, 13, 14, 15}, {16, 17}, {0}}},
-                {{{10, 20}}, {LCW<T>{30}}, {{40, 50}, {60, 70, 80}}}};
+                {{{10, 20}}, LCW<T>({LCW<T>{30}}), {{40, 50}, {60, 70, 80}}}};
     cudf::test::fixed_width_column_wrapper<int> gather_map{1, 2, 4};
 
     cudf::table_view source_table({list});
     auto results = cudf::gather(source_table, gather_map);
 
     LCW<T> expected{{{{15, 16}, {17, 18}, {17, 18}, {17, 18}, {17, 18}}},
-                    {{LCW<T>{0}}},
-                    {{{10, 20}}, {LCW<T>{30}}, {{40, 50}, {60, 70, 80}}}};
+                    LCW<T>({LCW<T>({LCW<T>{0}})}),
+                    {{{10, 20}}, LCW<T>({LCW<T>{30}}), {{40, 50}, {60, 70, 80}}}};
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(results->view().column(0), expected);
   }
@@ -201,11 +201,11 @@ TYPED_TEST(GatherTestListTyped, GatherNestedNulls)
   {
     LCW<T> list{{{{2, 3}, {4, 5}}, {{6, 7, 8}, {9, 10, 11}, {12, 13, 14}}},
                 {{{15, 16}, {{27, 28}, valids}, {{37, 38}, valids}, {47, 48}, {57, 58}}},
-                {{LCW<T>{0}}},
+                LCW<T>({LCW<T>({LCW<T>{0}})}),
                 {{{10}, {20, 30, 40, 50}, {60, 70, 80}},
                  {{0, 1, 3}, {5}},
                  {{11, 12, 13, 14, 15}, {16, 17}, {0}}},
-                {{{{{10, 20}, valids}}, {LCW<T>{30}}, {{40, 50}, {60, 70, 80}}}, valids}};
+                {{{{{10, 20}, valids}}, LCW<T>({LCW<T>{30}}), {{40, 50}, {60, 70, 80}}}, valids}};
 
     cudf::test::fixed_width_column_wrapper<int> gather_map{1, 2, 4};
 
@@ -213,8 +213,8 @@ TYPED_TEST(GatherTestListTyped, GatherNestedNulls)
     auto results = cudf::gather(source_table, gather_map);
 
     LCW<T> expected{{{{15, 16}, {{27, 28}, valids}, {{37, 38}, valids}, {47, 48}, {57, 58}}},
-                    {{LCW<T>{0}}},
-                    {{{{{10, 20}, valids}}, {LCW<T>{30}}, {{40, 50}, {60, 70, 80}}}, valids}};
+                    LCW<T>({LCW<T>({LCW<T>{0}})}),
+                    {{{{{10, 20}, valids}}, LCW<T>({LCW<T>{30}}), {{40, 50}, {60, 70, 80}}}, valids}};
 
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(results->view().column(0), expected);
   }
@@ -224,13 +224,13 @@ TYPED_TEST(GatherTestListTyped, GatherNestedWithEmpties)
 {
   using T = TypeParam;
 
-  LCW<T> list{{{2, 3}, LCW<T>{}}, {{6, 7, 8}, {9, 10, 11}, {12, 13, 14}}, {LCW<T>{}}};
+  LCW<T> list{{{2, 3}, LCW<T>{}}, {{6, 7, 8}, {9, 10, 11}, {12, 13, 14}}, LCW<T>({LCW<T>{}})};
   cudf::test::fixed_width_column_wrapper<int> gather_map{0, 2};
 
   cudf::table_view source_table({list});
   auto results = cudf::gather(source_table, gather_map);
 
-  LCW<T> expected{{{2, 3}, LCW<T>{}}, {LCW<T>{}}};
+  LCW<T> expected{{{2, 3}, LCW<T>{}}, LCW<T>({LCW<T>{}})};
 
   CUDF_TEST_EXPECT_COLUMNS_EQUAL(results->view().column(0), expected);
 }
@@ -251,8 +251,8 @@ TYPED_TEST(GatherTestListTyped, GatherDetailInvalidIndex)
 
     std::vector<int32_t> expected_validity{1, 0, 0, 1};
     LCW<T> expected{{{{2, 3}, {4, 5}},
-                     {LCW<T>{}},
-                     {LCW<T>{}},
+                     LCW<T>({LCW<T>{}}),
+                     LCW<T>({LCW<T>{}}),
                      {{15, 16}, {17, 18}, {17, 18}, {17, 18}, {17, 18}}},
                     expected_validity.begin()};
 
@@ -360,15 +360,15 @@ TYPED_TEST(GatherTestListTyped, GatherSliced)
        {{11, 12}, {{42, 43, 44}, valids}, {{77, 78}, valids}}},
 
       // slice 1
-      {{LCW<T>{0}}},
+      LCW<T>({LCW<T>({LCW<T>{0}})}),
       {{{10}, {20, 30, 40, 50}, {60, 70, 80}},
        {{0, 1, 3}, {5}},
        {{11, 12, 13, 14, 15}, {16, 17}, {0}}},
       {{{{1, 6}, {60, 70, 80, 100}}, {{10, 11, 13}, {15}}, {{11, 12, 13, 14, 15}}}, valids},
 
       // slice 2
-      {{{{{10, 20}, valids}}, {LCW<T>{30}}, {{40, 50}, {60, 70, 80}}}, valids},
-      {{{{10, 20, 30}}, {LCW<T>{30}}, {{{20, 30}, valids}, {62, 72, 82}}}, valids}};
+      {{{{{10, 20}, valids}}, LCW<T>({LCW<T>{30}}), {{40, 50}, {60, 70, 80}}}, valids},
+      {{{{10, 20, 30}}, LCW<T>({LCW<T>{30}}), {{{20, 30}, valids}, {62, 72, 82}}}, valids}};
 
     auto sliced = cudf::slice(list, {0, 1, 2, 5, 5, 7});
 
@@ -395,7 +395,7 @@ TYPED_TEST(GatherTestListTyped, GatherSliced)
 
         {{{{1, 6}, {60, 70, 80, 100}}, {{10, 11, 13}, {15}}, {{11, 12, 13, 14, 15}}}, valids},
 
-        {{LCW<T>{0}}},
+        LCW<T>({LCW<T>({LCW<T>{0}})}),
 
         {{{10}, {20, 30, 40, 50}, {60, 70, 80}},
          {{0, 1, 3}, {5}},
@@ -410,12 +410,12 @@ TYPED_TEST(GatherTestListTyped, GatherSliced)
 
       cudf::test::fixed_width_column_wrapper<int> map{1, 0, 0, 1, 1, 0};
       auto result = cudf::gather(tbl, map);
-      LCW<T> expected{{{{{10, 20, 30}}, {LCW<T>{30}}, {{{20, 30}, valids}, {62, 72, 82}}}, valids},
-                      {{{{{10, 20}, valids}}, {LCW<T>{30}}, {{40, 50}, {60, 70, 80}}}, valids},
-                      {{{{{10, 20}, valids}}, {LCW<T>{30}}, {{40, 50}, {60, 70, 80}}}, valids},
-                      {{{{10, 20, 30}}, {LCW<T>{30}}, {{{20, 30}, valids}, {62, 72, 82}}}, valids},
-                      {{{{10, 20, 30}}, {LCW<T>{30}}, {{{20, 30}, valids}, {62, 72, 82}}}, valids},
-                      {{{{{10, 20}, valids}}, {LCW<T>{30}}, {{40, 50}, {60, 70, 80}}}, valids}};
+      LCW<T> expected{{{{{10, 20, 30}}, LCW<T>({LCW<T>{30}}), {{{20, 30}, valids}, {62, 72, 82}}}, valids},
+                      {{{{{10, 20}, valids}}, LCW<T>({LCW<T>{30}}), {{40, 50}, {60, 70, 80}}}, valids},
+                      {{{{{10, 20}, valids}}, LCW<T>({LCW<T>{30}}), {{40, 50}, {60, 70, 80}}}, valids},
+                      {{{{10, 20, 30}}, LCW<T>({LCW<T>{30}}), {{{20, 30}, valids}, {62, 72, 82}}}, valids},
+                      {{{{10, 20, 30}}, LCW<T>({LCW<T>{30}}), {{{20, 30}, valids}, {62, 72, 82}}}, valids},
+                      {{{{{10, 20}, valids}}, LCW<T>({LCW<T>{30}}), {{40, 50}, {60, 70, 80}}}, valids}};
       CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(expected, result->get_column(0).view());
     }
   }

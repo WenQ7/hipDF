@@ -302,7 +302,7 @@ constexpr int64_t block_size = 512;
  * This executes as one warp per string and just computes the output sizes.
  */
 template <int bytes_per_thread>
-CUDF_KERNEL void count_bytes_kernel(convert_char_fn converter,
+CUDF_KERNEL void __launch_bounds__(block_size) count_bytes_kernel(convert_char_fn converter,
                                     column_device_view d_strings,
                                     size_type* d_sizes)
 {
@@ -349,7 +349,7 @@ CUDF_KERNEL void count_bytes_kernel(convert_char_fn converter,
  * that needs to be handled by the slower warp-parallel algorithm.
  */
 template <int bytes_per_thread>
-CUDF_KERNEL void mismatch_multibytes_kernel(char const* d_input_chars,
+CUDF_KERNEL void __launch_bounds__(block_size) mismatch_multibytes_kernel(char const* d_input_chars,
                                             int64_t first_offset,
                                             int64_t last_offset,
                                             int64_t* d_output)
@@ -383,7 +383,7 @@ CUDF_KERNEL void mismatch_multibytes_kernel(char const* d_input_chars,
  * byte counts match their case equivalent (including ASCII)
  */
 template <int bytes_per_thread>
-CUDF_KERNEL void multibyte_converter_kernel(convert_char_fn converter,
+CUDF_KERNEL void __launch_bounds__(block_size) multibyte_converter_kernel(convert_char_fn converter,
                                             char const* d_input_chars,
                                             int64_t chars_size,
                                             char* d_output_chars)
