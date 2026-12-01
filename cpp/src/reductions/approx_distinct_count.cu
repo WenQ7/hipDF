@@ -218,7 +218,7 @@ void approx_distinct_count<Hasher>::add(table_view const& input, rmm::cuda_strea
   if (_null_handling == null_policy::INCLUDE) {
     if (_nan_handling == nan_policy::NAN_IS_NULL) {
       auto const d_table    = table_device_view::create(input, stream);
-      auto const nan_hasher = nan_to_null_hasher{hash_key, *d_table};
+      auto const nan_hasher = nan_to_null_hasher<decltype(hash_key)>{hash_key, *d_table};
       auto const hash_iter  = cudf::detail::make_counting_transform_iterator(0, nan_hasher);
       ref.add_async(hash_iter, hash_iter + num_rows, stream);
     } else {

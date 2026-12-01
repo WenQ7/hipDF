@@ -569,7 +569,7 @@ struct dispatch_rolling {
 
     // finalize.
     auto const result_type   = target_type(input.type(), agg.kind);
-    auto const postprocessor = rolling_postprocessor{input,
+    auto const postprocessor = rolling_postprocessor<decltype(preceding_window_begin), decltype(following_window_begin)>{input,
                                                      default_outputs,
                                                      result_type,
                                                      preceding_window_begin,
