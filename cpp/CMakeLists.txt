@@ -1904,6 +1904,11 @@ target_link_options(cudf PRIVATE "$<HOST_LINK:LINKER:SHELL:-T ${CUDF_BINARY_DIR}
 
 if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx938")
   target_compile_definitions(cudf PUBLIC CUDF_NO_128BIT_ATOMIC_RMW)
+  if(CUDF_ENABLE_FAILING_OPTIMIZATION_WORKAROUNDS)
+    # Keep DTK Clang 17 from spending unbounded time optimizing this kernel.
+    set_property(SOURCE src/groupby/streaming_groupby/insert_subsequent.cu APPEND
+                 PROPERTY COMPILE_OPTIONS -O0)
+  endif()
 endif()
 add_library(cudf::cudf ALIAS cudf)
 
