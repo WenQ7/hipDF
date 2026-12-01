@@ -1093,6 +1093,24 @@ CUDF_HOST_DEVICE inline auto shift_to_binary_negpow(DecimalRep decimal_rep, int 
  * @param scale The base-10 scale factor for the input integer
  * @return Floating-point representation of the scaled integral value
  */
+#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
+template <typename FloatingType>
+__device__ inline FloatingType uint128_to_floating(__uint128_t magnitude)
+{
+  // Some HIP device backends cannot lower a direct unsigned 128-bit to float conversion.
+  constexpr auto digits = cuda::std::numeric_limits<FloatingType>::digits;
+  auto const shift = count_significant_bits(magnitude) - digits;
+  if (shift <= 0) return static_cast<FloatingType>(static_cast<uint64_t>(magnitude));
+
+  auto significand = static_cast<uint64_t>(magnitude >> shift);
+  auto const half = __uint128_t{1} << (shift - 1);
+  auto const remainder = magnitude & ((half << 1) - 1);
+  if (remainder > half || (remainder == half && (significand & 1))) ++significand;
+  return floating_converter<FloatingType>::add_pow2(static_cast<FloatingType>(significand),
+                                                   shift);
+}
+#endif
+
 template <typename FloatingType,
           typename Rep,
           CUDF_ENABLE_IF(cuda::std::is_floating_point_v<FloatingType>)>
@@ -1116,6 +1134,16 @@ CUDF_HOST_DEVICE inline FloatingType convert_integral_to_floating(Rep const& val
     }
   }();
 
+#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
+  if constexpr (cuda::std::is_same_v<Rep, __int128_t>) {
+    if (static_cast<int32_t>(scale) == 0) {
+      // Keep the low bits until rounding, including the sticky bit above a tie.
+      auto const magnitude = uint128_to_floating<FloatingType>(unsigned_value);
+      return is_negative ? -magnitude : magnitude;
+    }
+  }
+#endif
+
   // Shift by powers of 2 and 10 to get our integer mantissa
   auto const [mantissa, pow2] = [&]() {
     auto const pow10 = static_cast<int32_t>(scale);
@@ -1133,17 +1161,7 @@ CUDF_HOST_DEVICE inline FloatingType convert_integral_to_floating(Rep const& val
   auto const floating = [&]() {
 #if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
     if constexpr (cuda::std::is_same_v<cuda::std::remove_cv_t<decltype(mantissa)>, __uint128_t>) {
-      // Some HIP device backends cannot lower a direct unsigned 128-bit to float conversion.
-      constexpr auto digits = cuda::std::numeric_limits<FloatingType>::digits;
-      auto const shift = count_significant_bits(mantissa) - digits;
-      if (shift <= 0) return static_cast<FloatingType>(static_cast<uint64_t>(mantissa));
-
-      auto significand = static_cast<uint64_t>(mantissa >> shift);
-      auto const half = __uint128_t{1} << (shift - 1);
-      auto const remainder = mantissa & ((half << 1) - 1);
-      if (remainder > half || (remainder == half && (significand & 1))) ++significand;
-      return floating_converter<FloatingType>::add_pow2(static_cast<FloatingType>(significand),
-                                                       shift);
+      return uint128_to_floating<FloatingType>(mantissa);
     } else
 #endif
     {
