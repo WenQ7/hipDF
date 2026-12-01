@@ -1084,15 +1084,6 @@ CUDF_HOST_DEVICE inline auto shift_to_binary_negpow(DecimalRep decimal_rep, int 
   return cuda::std::pair{shifting_rep, pow2};
 }
 
-/**
- * @brief Perform integer decimal -> floating-point conversion
- *
- * @tparam FloatingType The type of floating-point object we are converting to
- * @tparam Rep The decimal integer type we are converting from
- * @param value The decimal integer to convert
- * @param scale The base-10 scale factor for the input integer
- * @return Floating-point representation of the scaled integral value
- */
 #if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
 template <typename FloatingType>
 __device__ inline FloatingType uint128_to_floating(__uint128_t magnitude)
@@ -1111,6 +1102,15 @@ __device__ inline FloatingType uint128_to_floating(__uint128_t magnitude)
 }
 #endif
 
+/**
+ * @brief Perform integer decimal -> floating-point conversion
+ *
+ * @tparam FloatingType The type of floating-point object we are converting to
+ * @tparam Rep The decimal integer type we are converting from
+ * @param value The decimal integer to convert
+ * @param scale The base-10 scale factor for the input integer
+ * @return Floating-point representation of the scaled integral value
+ */
 template <typename FloatingType,
           typename Rep,
           CUDF_ENABLE_IF(cuda::std::is_floating_point_v<FloatingType>)>

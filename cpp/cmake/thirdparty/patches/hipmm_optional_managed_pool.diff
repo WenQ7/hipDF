@@ -1,0 +1,24 @@
+--- a/cpp/include/rmm/detail/runtime_capabilities.hpp
++++ b/cpp/include/rmm/detail/runtime_capabilities.hpp
+@@ -163,7 +163,9 @@
+   static bool is_supported()
+   {
+     static auto supports_async_managed_pool{[] {
+-#ifdef __HIP_PLATFORM_AMD__
++#if defined(__HIP_PLATFORM_AMD__) && defined(RMM_NO_HIP_MANAGED_POOL_API)
++      return false;
++#elif defined(__HIP_PLATFORM_AMD__)
+       // TODO(HIP/AMD): the runtime reports support and returns a managed pool,
+       // but as of ROCm 10.0 allocates ordinary device memory from it, so
+       // querying an attribute would be a false positive. Check what the pool
+--- a/cpp/src/mr/detail/cuda_async_managed_memory_resource_impl.cpp
++++ b/cpp/src/mr/detail/cuda_async_managed_memory_resource_impl.cpp
+@@ -47,7 +47,7 @@
+               "cuda_async_managed_memory_resource requires CUDA 13.0 or higher");
+
+ #if (defined(CUDA_VERSION) && CUDA_VERSION >= RMM_MIN_ASYNC_MANAGED_ALLOC_CUDA_VERSION) || \
+-  defined(__HIP_PLATFORM_AMD__)
++  (defined(__HIP_PLATFORM_AMD__) && !defined(RMM_NO_HIP_MANAGED_POOL_API))
+   cudaMemPool_t managed_pool_handle{};
+   cudaMemLocation location{.type = cudaMemLocationTypeDevice,
+                            .id   = rmm::get_current_cuda_device().value()};
