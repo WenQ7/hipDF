@@ -1,0 +1,20 @@
+--- a/include/cuda/std/__algorithm/iter_swap.h
++++ b/include/cuda/std/__algorithm/iter_swap.h
+@@ -69,10 +69,17 @@
+
+ _CCCL_END_NAMESPACE_CPO
+
++#if defined(__HIP_PLATFORM_AMD__) && __clang_major__ == 17
++namespace __iter_swap_object
++#else
+ inline namespace __cpo
++#endif
+ {
+ // This is a global constant to avoid breaking types that pull in `::std::iter_swap` via ADL
+ _CCCL_GLOBAL_CONSTANT auto iter_swap = __iter_swap::__fn{};
+ } // namespace __cpo
++#if defined(__HIP_PLATFORM_AMD__) && __clang_major__ == 17
++using namespace __iter_swap_object;
++#endif
+
+ _CCCL_END_NAMESPACE_CUDA_STD

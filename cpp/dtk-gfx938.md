@@ -30,11 +30,14 @@ For libhipcxx on gfx938, apply the matching address-space query patch:
 
 ```sh
 git -C "$LIBHIPCXX_SOURCE" apply "$HIPDF_SOURCE/cpp/cmake/thirdparty/patches/libhipcxx_gfx938_address_space.diff"
+git -C "$LIBHIPCXX_SOURCE" apply "$HIPDF_SOURCE/cpp/cmake/thirdparty/patches/libhipcxx_clang17_iter_swap.diff"
 ```
 
 Point `CPM_libhipcxx_SOURCE` at the resulting tree. This uses the DTK device
 library's local/private address predicates on gfx938; the compiler's CUDA-style
-address queries fail to lower on that target.
+address queries fail to lower on that target. The second patch keeps the
+classic `iter_swap` customization point usable alongside reverse iterators'
+hidden friend with the DTK Clang 17 frontend.
 
 Jitify looks up the HIPRTC library by the HIP SDK's major version. For DTK
 with HIP 7 headers and a `libhiprtc.so.1` runtime, provide a private
