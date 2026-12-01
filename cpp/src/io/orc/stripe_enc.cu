@@ -1255,8 +1255,8 @@ CUDF_KERNEL void __launch_bounds__(1024)
                        : src_len;
       uint32_t blk_size24{};
       // Only use the compressed block if it's smaller than the uncompressed
-      // If compression failed, dst_len == src_len, so the uncompressed block will be used
-      if (src_len < dst_len) {
+      // A failed codec result must use the original block regardless of the reported size.
+      if (results[ss.first_block + b].status != codec_status::SUCCESS || dst_len >= src_len) {
         // Copy from uncompressed source
         src                                       = inputs[ss.first_block + b].data();
         results[ss.first_block + b].bytes_written = src_len;

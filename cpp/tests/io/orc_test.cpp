@@ -2430,7 +2430,8 @@ INSTANTIATE_TEST_CASE_P(Host,
                         ::testing::Combine(::testing::Values("HOST"),
                                            ::testing::Values(cudf::io::compression_type::AUTO,
                                                              cudf::io::compression_type::SNAPPY,
-                                                             cudf::io::compression_type::ZSTD)));
+                                                             cudf::io::compression_type::ZSTD,
+                                                             cudf::io::compression_type::ZLIB)));
 
 /* TODO(HIP/AMD): ZLIB compression is not supported with hipcomp currently. */
 INSTANTIATE_TEST_CASE_P(Nvcomp,

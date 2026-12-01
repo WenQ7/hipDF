@@ -26,45 +26,32 @@
 #include <zlib.h>  // GZIP compression
 #include <zstd.h>
 
+#include <limits>
 #include <numeric>
 
 namespace cudf::io::detail {
 
 namespace {
-/**
- * @brief GZIP host compressor (includes header)
- */
-std::vector<std::uint8_t> compress_gzip(host_span<uint8_t const> src)
+// Negative window bits produce the raw DEFLATE stream required for ORC ZLIB blocks.
+std::vector<std::uint8_t> compress_deflate(host_span<uint8_t const> src, int window_bits)
 {
-  z_stream zs;
-  zs.zalloc   = Z_NULL;
-  zs.zfree    = Z_NULL;
-  zs.opaque   = Z_NULL;
-  zs.avail_in = src.size();
-  zs.next_in  = reinterpret_cast<unsigned char*>(const_cast<unsigned char*>(src.data()));
-
-  std::vector<uint8_t> dst;
-  zs.avail_out = 0;
-  zs.next_out  = nullptr;
-
-  constexpr int windowbits    = 15;
-  constexpr int gzip_encoding = 16;
-  int ret                     = deflateInit2(
-    &zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, windowbits | gzip_encoding, 8, Z_DEFAULT_STRATEGY);
-  CUDF_EXPECTS(ret == Z_OK, "GZIP DEFLATE compression initialization failed.");
-
-  uint32_t const estcomplen = deflateBound(&zs, src.size());
-  dst.resize(estcomplen);
-  zs.avail_out = estcomplen;
-  zs.next_out  = dst.data();
-
-  ret = deflate(&zs, Z_FINISH);
-  CUDF_EXPECTS(ret == Z_STREAM_END, "GZIP DEFLATE compression failed due to insufficient space!");
-  dst.resize(std::distance(dst.data(), zs.next_out));
-
-  ret = deflateEnd(&zs);
-  CUDF_EXPECTS(ret == Z_OK, "GZIP DEFLATE compression failed at deallocation");
-
+  CUDF_EXPECTS(src.size() <= std::numeric_limits<uInt>::max(), "DEFLATE input block too large");
+  z_stream zs{};
+  CUDF_EXPECTS(deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, window_bits, 8,
+                            Z_DEFAULT_STRATEGY) == Z_OK, "Cannot initialize DEFLATE");
+  struct cleanup {
+    z_stream& stream;
+    ~cleanup() { deflateEnd(&stream); }
+  } guard{zs};
+  auto const bound = deflateBound(&zs, static_cast<uLong>(src.size()));
+  CUDF_EXPECTS(bound <= std::numeric_limits<uInt>::max(), "DEFLATE output block too large");
+  std::vector<std::uint8_t> dst(bound);
+  zs.next_in = const_cast<Bytef*>(src.data());
+  zs.avail_in = static_cast<uInt>(src.size());
+  zs.next_out = dst.data();
+  zs.avail_out = static_cast<uInt>(dst.size());
+  CUDF_EXPECTS(deflate(&zs, Z_FINISH) == Z_STREAM_END, "DEFLATE failed to finish block");
+  dst.resize(zs.total_out);
   return dst;
 }
 
@@ -401,6 +388,13 @@ std::optional<size_t> compress_max_allowed_chunk_size(compression_type compressi
 [[nodiscard]] size_t max_compressed_size(compression_type compression, size_t uncompressed_size)
 {
   if (compression == compression_type::NONE) { return uncompressed_size; }
+  if (compression == compression_type::ZLIB) {
+    CUDF_EXPECTS(uncompressed_size <= std::numeric_limits<uInt>::max(), "DEFLATE block too large");
+    auto const host_bound = static_cast<size_t>(compressBound(static_cast<uLong>(uncompressed_size)));
+    if (!is_device_compression_supported(compression)) return host_bound;
+    return std::max(host_bound, nvcomp::compress_max_output_chunk_size(
+                                  *to_nvcomp_compression(compression), uncompressed_size));
+  }
 
   // Only query nvcomp when device compression for this codec is actually available.
   // Otherwise we fall back to the host compressor and must size the buffer with its
@@ -423,7 +417,8 @@ std::vector<std::uint8_t> compress(compression_type compression, host_span<uint8
   CUDF_FUNC_RANGE();
 
   switch (compression) {
-    case compression_type::GZIP: return detail::compress_gzip(src);
+    case compression_type::GZIP: return detail::compress_deflate(src, MAX_WBITS + 16);
+    case compression_type::ZLIB: return detail::compress_deflate(src, -MAX_WBITS);
     case compression_type::SNAPPY: return detail::snappy::compress(src);
     case compression_type::ZSTD: return detail::compress_zstd(src);
     default:
@@ -480,6 +475,7 @@ void compress(compression_type compression,
 [[nodiscard]] bool is_host_compression_supported(compression_type compression)
 {
   switch (compression) {
+    case compression_type::ZLIB:
     case compression_type::GZIP:
     case compression_type::SNAPPY:
     case compression_type::ZSTD:
