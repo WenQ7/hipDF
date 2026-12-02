@@ -49,6 +49,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <future>
 #include <regex>
 #include <vector>
@@ -266,26 +267,16 @@ class file_source : public datasource {
 
   size_t host_read(size_t offset, size_t size, uint8_t* dst) override
   {
-    lseek(_file.desc(), offset, SEEK_SET);
-
-    // Clamp length to available data
-    auto const read_size = std::min(size, _file.size() - offset);
-
-    CUDF_EXPECTS(read(_file.desc(), dst, read_size) == static_cast<ssize_t>(read_size),
-                 "read failed");
+    auto const read_size = available_bytes(offset, size);
+    read_at(offset, read_size, dst);
     return read_size;
   }
 
   std::unique_ptr<buffer> host_read(size_t offset, size_t size) override
   {
-    lseek(_file.desc(), offset, SEEK_SET);
-
-    // Clamp length to available data
-    ssize_t const read_size = std::min(size, _file.size() - offset);
-
-    std::vector<uint8_t> v(read_size);
-    CUDF_EXPECTS(read(_file.desc(), v.data(), read_size) == read_size, "read failed");
-    return buffer::create(std::move(v));
+    std::vector<uint8_t> data(available_bytes(offset, size));
+    read_at(offset, data.size(), data.data());
+    return buffer::create(std::move(data));
   }
 
   std::future<std::unique_ptr<datasource::buffer>> host_read_async(size_t offset,
@@ -329,6 +320,26 @@ class file_source : public datasource {
   [[nodiscard]] size_t size() const override { return _file.size(); }
 
  protected:
+  [[nodiscard]] size_t available_bytes(size_t offset, size_t size) const
+  {
+    return offset < _file.size() ? std::min(size, _file.size() - offset) : 0;
+  }
+
+  void read_at(size_t offset, size_t size, uint8_t* dst) const
+  {
+    constexpr size_t max_read_size = size_t{1} << 30;
+    size_t total = 0;
+    while (total < size) {
+      auto const count = ::pread(_file.desc(),
+                                 dst + total,
+                                 std::min(max_read_size, size - total),
+                                 static_cast<off_t>(offset + total));
+      if (count < 0 && errno == EINTR) { continue; }
+      CUDF_EXPECTS(count > 0, "read failed");
+      total += static_cast<size_t>(count);
+    }
+  }
+
   detail::file_wrapper _file;
 };
 

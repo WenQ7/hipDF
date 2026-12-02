@@ -67,9 +67,12 @@ void BM_parquet_read_options(nvbench::state& state,
   auto const view = tbl->view();
 
   cuio_source_sink_pair source_sink(io_type::HOST_BUFFER);
-  cudf::io::parquet_writer_options options =
-    cudf::io::parquet_writer_options::builder(source_sink.make_sink_info(), view);
-  cudf::io::write_parquet(options);
+  auto writer = cudf::io::parquet_writer_options::builder(source_sink.make_sink_info(), view);
+  if constexpr (RowSelection == row_selection::ROW_GROUPS) {
+    auto const row_group_rows = cudf::util::div_rounding_up_unsafe(view.num_rows(), num_chunks);
+    writer.row_group_size_rows(row_group_rows).row_group_size_bytes(data_size);
+  }
+  cudf::io::write_parquet(writer.build());
 
   auto const cols_to_read =
     select_column_names(get_top_level_col_names(source_sink.make_source_info()), ColSelection);
