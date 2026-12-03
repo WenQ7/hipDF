@@ -6,11 +6,21 @@
 
 #include <cudf/column/column_view.hpp>
 #include <cudf/types.hpp>
+#include <vector>
 
 #include <rmm/cuda_stream_view.hpp>
 
 namespace cudf {
 namespace detail {
+#ifdef CUDF_GFX938_TUPLE_SORT
+// Stable lexicographic permutation for eligible INT32 tuples.
+// Returns an empty pointer when the caller should use the general row comparator.
+std::unique_ptr<column> int32_tuple_order(table_view const& input,
+                                                   std::vector<order> const& orders,
+                                                   std::vector<null_order> const& nulls,
+                                                   rmm::cuda_stream_view stream,
+                                                   rmm::device_async_resource_ref mr);
+#endif
 
 /**
  * @brief Check if radix sort is available for the given column

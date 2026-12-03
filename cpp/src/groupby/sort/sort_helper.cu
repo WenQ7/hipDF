@@ -146,12 +146,62 @@ column_view sort_groupby_helper::key_sort_order(rmm::cuda_stream_view stream)
   return sliced_key_sorted_order();
 }
 
+#ifdef __HIP_PLATFORM_AMD__
+template <typename T>
+std::unique_ptr<sort_groupby_helper::index_vector> dense_sorted_offsets(column_view keys,
+                                                                       rmm::cuda_stream_view stream)
+{
+  auto const n = keys.size();
+  auto const values = keys.data<T>();
+  T first, last;
+  CUDF_CUDA_TRY(cudaMemcpyAsync(&first, values, sizeof(T), cudaMemcpyDeviceToHost, stream.value()));
+  CUDF_CUDA_TRY(cudaMemcpyAsync(&last, values + n - 1, sizeof(T), cudaMemcpyDeviceToHost, stream.value()));
+  stream.synchronize();
+  bool const ascending = first <= last;
+  auto const span = ascending ? uint64_t(last) - uint64_t(first) : uint64_t(first) - uint64_t(last);
+  if (span > 1023) { return {}; }
+  auto const possible = static_cast<size_type>(span + 1);
+  auto result = std::make_unique<sort_groupby_helper::index_vector>(possible + 1, stream);
+  thrust::transform(rmm::exec_policy_nosync(stream), cuda::counting_iterator<size_type>{0},
+                    cuda::counting_iterator<size_type>{possible}, result->begin(),
+                    [values, first, n, ascending] __device__(size_type step) {
+                      T const key = ascending ? first + static_cast<T>(step) : first - static_cast<T>(step);
+                      size_type lo = 0, hi = n;
+                      while (lo < hi) {
+                        auto const mid = lo + (hi - lo) / 2;
+                        if (ascending ? values[mid] < key : values[mid] > key) { lo = mid + 1; }
+                        else { hi = mid; }
+                      }
+                      return lo;
+                    });
+  auto end = thrust::unique(rmm::exec_policy_nosync(stream), result->begin(), result->begin() + possible);
+  auto const groups = static_cast<size_type>(end - result->begin());
+  result->set_element_async(groups, n, stream);
+  result->resize(groups + 1, stream);
+  return result;
+}
+#endif
+
 sort_groupby_helper::index_vector const& sort_groupby_helper::group_offsets(
   rmm::cuda_stream_view stream)
 {
   if (_group_offsets) return *_group_offsets;
 
   auto const size = num_keys(stream);
+#ifdef __HIP_PLATFORM_AMD__
+  if (is_presorted() && size >= (1 << 20) && _keys.num_columns() == 1) {
+    auto const key = _keys.column(0);
+    if (key.size() == size && !key.has_nulls()) {
+      index_vector_ptr result;
+      if (key.type().id() == type_id::INT32) result = dense_sorted_offsets<int32_t>(key, stream);
+      if (key.type().id() == type_id::INT64) result = dense_sorted_offsets<int64_t>(key, stream);
+      if (result) {
+        _group_offsets = std::move(result);
+        return *_group_offsets;
+      }
+    }
+  }
+#endif
   // Create a temporary variable and only set _group_offsets right before the return.
   // This way, a 2nd (parallel) call to this will not be given a partially created object.
   auto group_offsets = std::make_unique<index_vector>(size + 1, stream);

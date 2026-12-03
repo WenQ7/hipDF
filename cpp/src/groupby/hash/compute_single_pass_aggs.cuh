@@ -36,10 +36,7 @@
 #include "output_utils.hpp"
 
 #ifdef CUDF_GFX938_SINGLE_GROUP_SUM
-#include <cudf/column/column_factories.hpp>
-#include <cudf/null_mask.hpp>
-#include <cudf/reduction/detail/reduction.hpp>
-#include <cudf/utilities/traits.hpp>
+#include "single_group_sum.hpp"
 #endif
 
 #include <cudf/detail/utilities/cuda.hpp>
@@ -160,15 +157,7 @@ std::pair<rmm::device_uvector<size_type>, bool> compute_single_pass_aggs(
       cudf::is_floating_point(values.column(0).type()) &&
       num_rows > grid_size * GROUPBY_BLOCK_SIZE) {
     auto const input = values.column(0);
-    auto sum = cudf::reduction::detail::reduce(
-      input, *make_sum_aggregation<reduce_aggregation>(), input.type(), std::nullopt, stream, mr);
-    auto result = make_column_from_scalar(*sum, 1, stream, mr);
-    // The hash result retains a validity mask if there were any null input values,
-    // including when this group also contains non-null values.
-    if (input.has_nulls() && !result->nullable()) {
-      result->set_null_mask(create_null_mask(1, mask_state::ALL_VALID, stream, mr), 0);
-    }
-    cache->add_result(input, *aggs.front(), std::move(result));
+    cache->add_result(input, *aggs.front(), single_group_sum(input, stream, mr));
     return {std::move(unique_keys), false};
   }
 #endif

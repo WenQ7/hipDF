@@ -194,6 +194,7 @@ ConfigureTest(
 ConfigureTest(
   JOIN_TEST
   join/join_tests.cpp
+  join/duplicate_index_pairs_test.cpp
   join/conditional_join_tests.cu
   join/cross_join_tests.cpp
   join/semi_anti_join_tests.cpp
@@ -415,7 +416,7 @@ ConfigureTest(TYPE_INFERENCE_TEST io/type_inference_test.cpp)
 # * sort tests ------------------------------------------------------------------------------------
 ConfigureTest(
   SORT_TEST sort/rank_test.cpp sort/segmented_sort_tests.cpp sort/sort_nested_types_tests.cpp
-  sort/sort_test.cpp sort/stable_sort_tests.cpp sort/top_k_tests.cpp
+  sort/sort_test.cpp sort/stable_sort_tests.cpp sort/top_k_tests.cpp sort/int32_tuple_order_test.cpp
   GPUS 1
   PERCENT 70
 )

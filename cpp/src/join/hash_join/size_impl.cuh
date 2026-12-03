@@ -42,7 +42,7 @@ std::size_t compute_join_output_size(
 
   auto const left_table_num_rows = left_table.num_rows();
 
-  return dispatch_join_comparator(
+  return dispatch_join_comparator<Join == join_kind::INNER_JOIN>(
     right_table,
     left_table,
     preprocessed_right,
@@ -80,8 +80,7 @@ std::size_t hash_join<Hasher>::join_size(cudf::table_view const& left,
                "Left table has nulls while right table was not hashed with null check.",
                std::invalid_argument);
 
-  auto const preprocessed_left =
-    cudf::detail::row::equality::preprocessed_table::create(left, stream);
+  auto const preprocessed_left = preprocess_probe_keys<Join>(_right, left, stream);
 
   return cudf::detail::compute_join_output_size<Join>(_right,
                                                       left,

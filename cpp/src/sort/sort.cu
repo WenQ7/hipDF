@@ -25,6 +25,11 @@ std::unique_ptr<column> sorted_order(table_view const& input,
                                      rmm::cuda_stream_view stream,
                                      rmm::device_async_resource_ref mr)
 {
+#ifdef CUDF_GFX938_TUPLE_SORT
+  if (auto permutation = int32_tuple_order(input, column_order, null_precedence, stream, mr)) {
+    return permutation;
+  }
+#endif
   return sorted_order<sort_method::UNSTABLE>(input, column_order, null_precedence, stream, mr);
 }
 

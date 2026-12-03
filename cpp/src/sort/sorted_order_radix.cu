@@ -40,6 +40,8 @@
 #ifdef __HIP_PLATFORM_AMD__
 #include <hipcub/device/device_radix_sort.hpp>
 #ifdef CUDF_INT32_RADIX_MERGE_LIMIT
+#include <cudf/detail/utilities/integer_utils.hpp>
+#include <rmm/aligned.hpp>
 #include <rocprim/device/device_radix_sort.hpp>
 #include <rocprim/iterator/counting_iterator.hpp>
 #endif
@@ -98,9 +100,18 @@ struct float_to_pair_and_seq {
 };
 
 #if defined(__HIP_PLATFORM_AMD__) && defined(CUDF_INT32_RADIX_MERGE_LIMIT)
-template <typename Config = rocprim::default_config, typename T>
+template <unsigned int ItemsPerThread>
+using gfx938_int32_order_config = rocprim::radix_sort_config<
+  rocprim::default_config,
+  rocprim::default_config,
+  rocprim::radix_sort_onesweep_config<rocprim::kernel_config<256, 16>,
+                                       rocprim::kernel_config<512, ItemsPerThread>,
+                                       8,
+                                       rocprim::block_radix_rank_algorithm::match>,
+  CUDF_INT32_RADIX_MERGE_LIMIT>;
+
+template <typename Config = rocprim::default_config, bool CombineBuffers = false, typename T>
 void sort_with_row_indices(T const* keys,
-                           T* sorted_keys,
                            size_type* indices,
                            size_type n,
                            bool ascending,
@@ -108,16 +119,28 @@ void sort_with_row_indices(T const* keys,
 {
   auto const rows = rocprim::counting_iterator<size_type>{0};
   auto const end_bit = sizeof(T) * 8;
-  auto const sort_pairs = [&](void* storage, std::size_t& bytes) {
+  auto const sort_pairs = [&](void* storage, std::size_t& bytes, T* sorted_keys) {
     return ascending ? rocprim::radix_sort_pairs<Config>(
                          storage, bytes, keys, sorted_keys, rows, indices, n, 0, end_bit, stream.value())
                      : rocprim::radix_sort_pairs_desc<Config>(
                          storage, bytes, keys, sorted_keys, rows, indices, n, 0, end_bit, stream.value());
   };
   std::size_t bytes = 0;
-  CUDF_CUDA_TRY(sort_pairs(nullptr, bytes));
-  auto tmp = rmm::device_buffer(bytes, stream);
-  CUDF_CUDA_TRY(sort_pairs(tmp.data(), bytes));
+  if constexpr (CombineBuffers) {
+    CUDF_CUDA_TRY(sort_pairs(nullptr, bytes, nullptr));
+    // Both the sorted keys and the radix scratch die when this sort completes.
+    // Keep the scratch start aligned just as it would be in a separate allocation.
+    auto const key_bytes = static_cast<std::size_t>(n) * sizeof(T);
+    auto const offset = cudf::util::round_up_safe(key_bytes, rmm::CUDA_ALLOCATION_ALIGNMENT);
+    auto workspace = rmm::device_buffer(offset + bytes, stream);
+    auto* temp = static_cast<char*>(workspace.data()) + offset;
+    CUDF_CUDA_TRY(sort_pairs(temp, bytes, static_cast<T*>(workspace.data())));
+  } else {
+    auto keys_out = rmm::device_uvector<T>(n, stream);
+    CUDF_CUDA_TRY(sort_pairs(nullptr, bytes, keys_out.begin()));
+    auto tmp = rmm::device_buffer(bytes, stream);
+    CUDF_CUDA_TRY(sort_pairs(tmp.data(), bytes, keys_out.begin()));
+  }
 }
 #endif
 
@@ -135,26 +158,26 @@ struct sorted_order_radix_fn {
   template <typename T>
   void radix_sort()
   {
-    auto d_in   = input.begin<T>();
-    auto output = rmm::device_uvector<T>(input.size(), stream);
-    auto d_out  = output.begin();  // not returned
+    auto d_in = input.begin<T>();
 #if defined(__HIP_PLATFORM_AMD__) && defined(CUDF_INT32_RADIX_MERGE_LIMIT)
     auto const n = input.size();
     auto dv_out = indices.begin<size_type>();
     if constexpr (std::is_same_v<T, int32_t>) {
-      // Beyond the default merge range rocPRIM already selects OneSweep.
-      constexpr size_type max_tuned_rows = 1 << 20;
-      if (n > CUDF_INT32_RADIX_MERGE_LIMIT && n <= max_tuned_rows) {
-        using config = rocprim::radix_sort_config<rocprim::default_config,
-                                                  rocprim::default_config,
-                                                  rocprim::default_config,
-                                                  CUDF_INT32_RADIX_MERGE_LIMIT>;
-        sort_with_row_indices<config>(d_in, d_out, dv_out, n, ascending, stream);
+      if (n > CUDF_INT32_RADIX_MERGE_LIMIT) {
+        constexpr size_type small_onesweep_limit = 1 << 20;
+        if (n <= small_onesweep_limit) {
+          sort_with_row_indices<gfx938_int32_order_config<8>>(d_in, dv_out, n, ascending, stream);
+        } else {
+          sort_with_row_indices<gfx938_int32_order_config<12>, true>(
+            d_in, dv_out, n, ascending, stream);
+        }
         return;
       }
     }
-    sort_with_row_indices(d_in, d_out, dv_out, n, ascending, stream);
+    sort_with_row_indices(d_in, dv_out, n, ascending, stream);
 #else
+    auto output = rmm::device_uvector<T>(input.size(), stream);
+    auto d_out  = output.begin();  // not returned
     auto seqs   = rmm::device_uvector<cudf::size_type>(input.size(), stream);
     thrust::sequence(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                      seqs.begin(),

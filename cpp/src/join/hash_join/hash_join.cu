@@ -83,6 +83,11 @@ void build_hash_join(
     }
   };
 
+  if (is_single_word_join_key(right)) {
+    insert_rows(right, single_word_hasher{right.column(0).data<uint32_t>()});
+    return;
+  }
+
   auto const nulls = nullate::DYNAMIC{has_nested_nulls};
 
   if (cudf::detail::is_primitive_row_op_compatible(right)) {

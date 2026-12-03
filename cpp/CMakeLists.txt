@@ -1903,8 +1903,17 @@ INSERT AFTER .bss;
 target_link_options(cudf PRIVATE "$<HOST_LINK:LINKER:SHELL:-T ${CUDF_BINARY_DIR}/fatbin.ld>")
 
 if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx938")
+  set_property(SOURCE src/stream_compaction/apply_boolean_mask.cu
+               APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX938_FILTER)
   target_compile_definitions(cudf PUBLIC CUDF_NO_128BIT_ATOMIC_RMW)
-  set_property(SOURCE src/groupby/hash/compute_single_pass_aggs.cu
+  set_source_files_properties(src/sort/tuple_order.cu PROPERTIES LANGUAGE HIP)
+  target_sources(cudf PRIVATE src/sort/tuple_order.cu)
+  set_property(SOURCE src/sort/sort.cu src/sort/stable_sort.cu APPEND PROPERTY
+               COMPILE_DEFINITIONS CUDF_GFX938_TUPLE_SORT)
+  set_property(SOURCE src/join/sort_merge_join.cu APPEND PROPERTY
+               COMPILE_DEFINITIONS CUDF_GFX938_JOIN_RUNS)
+  set_property(SOURCE src/groupby/hash/groupby.cu
+                      src/groupby/hash/compute_single_pass_aggs.cu
                       src/groupby/hash/compute_single_pass_aggs_null.cu
                APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX938_SINGLE_GROUP_SUM)
   # Select OneSweep earlier for large INT32 sorted-order indices on BW1101.
