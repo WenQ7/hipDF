@@ -1,0 +1,5 @@
+case,parameters,baseline_gpu_ms,final_gpu_ms,speedup,faster_pairs,pairs
+uniqueish,Device=0 Nullable=1 NullEquality=NULLS_UNEQUAL DataType=INT32 Algorithm=SORT_MERGE num_keys=2 left_size=100000 right_size=100000 multiplicity=1 skip_large_sizes=1,154.9002380371094,2.9749807151881136,52.06764442078569,4,4
+dup100,Device=0 Nullable=1 NullEquality=NULLS_UNEQUAL DataType=INT32 Algorithm=SORT_MERGE num_keys=2 left_size=1000000 right_size=100000 multiplicity=100 skip_large_sizes=1,429.50972747802734,14.511397806803387,29.598094766353938,4,4
+dup1000,Device=0 Nullable=1 NullEquality=NULLS_UNEQUAL DataType=INT32 Algorithm=SORT_MERGE num_keys=2 left_size=1000000 right_size=100000 multiplicity=1000 skip_large_sizes=1,512.1245676676432,56.3091926574707,9.094866104419243,4,4
+mixed,Device=0 Nullable=1 NullEquality=NULLS_UNEQUAL DataType=INT32 Algorithm=SORT_MERGE num_keys=3 left_size=1000000 right_size=1000000 multiplicity=1000 skip_large_sizes=1,803.282694498698,46.2574478785197,17.36547802222599,4,4
