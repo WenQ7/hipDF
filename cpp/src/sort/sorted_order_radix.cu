@@ -39,6 +39,10 @@
 
 #ifdef __HIP_PLATFORM_AMD__
 #include <hipcub/device/device_radix_sort.hpp>
+#ifdef CUDF_INT32_RADIX_MERGE_LIMIT
+#include <rocprim/device/device_radix_sort.hpp>
+#include <rocprim/iterator/counting_iterator.hpp>
+#endif
 #include <rocprim/rocprim_version.hpp>
 #include <rocprim/types/tuple.hpp>
 #else
@@ -48,6 +52,8 @@
 #include <thrust/iterator/zip_iterator.h>
 #include <thrust/sequence.h>
 #include <thrust/transform.h>
+
+#include <type_traits>
 
 namespace cudf {
 namespace detail {
@@ -91,6 +97,30 @@ struct float_to_pair_and_seq {
   }
 };
 
+#if defined(__HIP_PLATFORM_AMD__) && defined(CUDF_INT32_RADIX_MERGE_LIMIT)
+template <typename Config = rocprim::default_config, typename T>
+void sort_with_row_indices(T const* keys,
+                           T* sorted_keys,
+                           size_type* indices,
+                           size_type n,
+                           bool ascending,
+                           rmm::cuda_stream_view stream)
+{
+  auto const rows = rocprim::counting_iterator<size_type>{0};
+  auto const end_bit = sizeof(T) * 8;
+  auto const sort_pairs = [&](void* storage, std::size_t& bytes) {
+    return ascending ? rocprim::radix_sort_pairs<Config>(
+                         storage, bytes, keys, sorted_keys, rows, indices, n, 0, end_bit, stream.value())
+                     : rocprim::radix_sort_pairs_desc<Config>(
+                         storage, bytes, keys, sorted_keys, rows, indices, n, 0, end_bit, stream.value());
+  };
+  std::size_t bytes = 0;
+  CUDF_CUDA_TRY(sort_pairs(nullptr, bytes));
+  auto tmp = rmm::device_buffer(bytes, stream);
+  CUDF_CUDA_TRY(sort_pairs(tmp.data(), bytes));
+}
+#endif
+
 /**
  * @brief Sorts fixed-width columns using faster thrust sort
  *
@@ -108,6 +138,23 @@ struct sorted_order_radix_fn {
     auto d_in   = input.begin<T>();
     auto output = rmm::device_uvector<T>(input.size(), stream);
     auto d_out  = output.begin();  // not returned
+#if defined(__HIP_PLATFORM_AMD__) && defined(CUDF_INT32_RADIX_MERGE_LIMIT)
+    auto const n = input.size();
+    auto dv_out = indices.begin<size_type>();
+    if constexpr (std::is_same_v<T, int32_t>) {
+      // Beyond the default merge range rocPRIM already selects OneSweep.
+      constexpr size_type max_tuned_rows = 1 << 20;
+      if (n > CUDF_INT32_RADIX_MERGE_LIMIT && n <= max_tuned_rows) {
+        using config = rocprim::radix_sort_config<rocprim::default_config,
+                                                  rocprim::default_config,
+                                                  rocprim::default_config,
+                                                  CUDF_INT32_RADIX_MERGE_LIMIT>;
+        sort_with_row_indices<config>(d_in, d_out, dv_out, n, ascending, stream);
+        return;
+      }
+    }
+    sort_with_row_indices(d_in, d_out, dv_out, n, ascending, stream);
+#else
     auto seqs   = rmm::device_uvector<cudf::size_type>(input.size(), stream);
     thrust::sequence(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                      seqs.begin(),
@@ -135,6 +182,7 @@ struct sorted_order_radix_fn {
       CUDF_CUDA_TRY(hipcub::DeviceRadixSort::SortPairsDescending(
         tmp_stg.data(), tmp_bytes, d_in, d_out, dv_in, dv_out, n, 0, end_bit, sv));
     }
+#endif
   }
 
   template <typename T>
