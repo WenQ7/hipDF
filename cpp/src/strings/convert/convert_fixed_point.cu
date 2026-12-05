@@ -129,7 +129,7 @@ struct string_to_decimal_check_fn {
     // finally, check for overflow based on the exp_ten and scale values
     if (exp_ten < scale) return true;
     auto const exponent = static_cast<int64_t>(exp_ten) - scale;
-#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
+#if (defined(__gfx936__) || defined(__gfx938__)) && defined(__HIP_DEVICE_COMPILE__)
     if constexpr (cuda::std::is_same_v<DecimalType, __int128_t>) {
       if (exponent > cuda::std::numeric_limits<DecimalType>::digits10) return value == 0;
       auto const divisor = numeric::detail::convert_floating_to_integral<DecimalType>(

@@ -1902,10 +1902,13 @@ INSERT AFTER .bss;
 )
 target_link_options(cudf PRIVATE "$<HOST_LINK:LINKER:SHELL:-T ${CUDF_BINARY_DIR}/fatbin.ld>")
 
+if(CMAKE_HIP_ARCHITECTURES MATCHES "^gfx93[68]$")
+  target_compile_definitions(cudf PUBLIC CUDF_NO_128BIT_ATOMIC_RMW)
+endif()
+
 if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx938")
   set_property(SOURCE src/stream_compaction/apply_boolean_mask.cu
                APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX938_FILTER)
-  target_compile_definitions(cudf PUBLIC CUDF_NO_128BIT_ATOMIC_RMW)
   set_source_files_properties(src/sort/tuple_order.cu PROPERTIES LANGUAGE HIP)
   target_sources(cudf PRIVATE src/sort/tuple_order.cu)
   set_property(SOURCE src/sort/sort.cu src/sort/stable_sort.cu APPEND PROPERTY
@@ -2289,9 +2292,26 @@ set(CPACK_PACKAGING_INSTALL_PREFIX
 )
 include(CPack)
 
-option(CUDF_DTK_LOW_OPT_SORT "Use bounded optimization for DTK gfx938 sort kernels" OFF)
-if(CUDF_DTK_LOW_OPT_SORT AND CMAKE_HIP_ARCHITECTURES STREQUAL "gfx938")
+option(CUDF_DTK_LOW_OPT_SORT "Use bounded optimization for DTK gfx936/gfx938 sort kernels" OFF)
+if(CUDF_DTK_LOW_OPT_SORT AND CMAKE_HIP_ARCHITECTURES MATCHES "^gfx93[68]$")
   set_property(SOURCE src/sort/is_sorted.cu src/sort/sort.cu src/sort/stable_sort.cu APPEND PROPERTY COMPILE_OPTIONS -O0)
+endif()
+if(CUDF_ENABLE_FAILING_OPTIMIZATION_WORKAROUNDS AND CMAKE_HIP_ARCHITECTURES STREQUAL "gfx936")
+  set_property(SOURCE src/groupby/streaming_groupby/insert_first.cu
+                      src/groupby/streaming_groupby/insert_subsequent.cu
+                      src/groupby/streaming_groupby/insert_subsequent_nested.cu
+                      src/search/contains_table.cu
+                      src/search/contains_table_impl_nested.cu
+               APPEND PROPERTY COMPILE_OPTIONS -O0)
+  # Limit expensive DTK Clang optimization of large gfx936 template instantiations.
+  set_property(SOURCE src/groupby/sort/sort_helper.cu
+                      src/reductions/product.cu
+                      src/reductions/sum.cu
+                      src/reductions/sum_of_squares.cu
+                      src/reductions/unique_count.cu
+                      src/reductions/unique_count_column.cu
+                      src/stream_compaction/distinct_helpers.cu
+               APPEND PROPERTY COMPILE_OPTIONS -O0)
 endif()
 
 set(CUDF_DTK_LINK_WRAPPER "" CACHE FILEPATH "Optional host linker launcher for the DTK build")

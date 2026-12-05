@@ -1084,7 +1084,7 @@ CUDF_HOST_DEVICE inline auto shift_to_binary_negpow(DecimalRep decimal_rep, int 
   return cuda::std::pair{shifting_rep, pow2};
 }
 
-#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
+#if (defined(__gfx936__) || defined(__gfx938__)) && defined(__HIP_DEVICE_COMPILE__)
 template <typename FloatingType>
 __device__ inline FloatingType uint128_to_floating(__uint128_t magnitude)
 {
@@ -1134,7 +1134,7 @@ CUDF_HOST_DEVICE inline FloatingType convert_integral_to_floating(Rep const& val
     }
   }();
 
-#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
+#if (defined(__gfx936__) || defined(__gfx938__)) && defined(__HIP_DEVICE_COMPILE__)
   if constexpr (cuda::std::is_same_v<Rep, __int128_t>) {
     if (static_cast<int32_t>(scale) == 0) {
       // Keep the low bits until rounding, including the sticky bit above a tie.
@@ -1159,7 +1159,7 @@ CUDF_HOST_DEVICE inline FloatingType convert_integral_to_floating(Rep const& val
 
   // Cast our integer mantissa to floating point
   auto const floating = [&]() {
-#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
+#if (defined(__gfx936__) || defined(__gfx938__)) && defined(__HIP_DEVICE_COMPILE__)
     if constexpr (cuda::std::is_same_v<cuda::std::remove_cv_t<decltype(mantissa)>, __uint128_t>) {
       return uint128_to_floating<FloatingType>(mantissa);
     } else
