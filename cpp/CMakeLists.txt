@@ -1904,6 +1904,17 @@ target_link_options(cudf PRIVATE "$<HOST_LINK:LINKER:SHELL:-T ${CUDF_BINARY_DIR}
 
 if(CMAKE_HIP_ARCHITECTURES MATCHES "^gfx93[68]$")
   target_compile_definitions(cudf PUBLIC CUDF_NO_128BIT_ATOMIC_RMW)
+  set_property(SOURCE src/groupby/hash/groupby.cu
+                      src/groupby/hash/compute_single_pass_aggs.cu
+                      src/groupby/hash/compute_single_pass_aggs_null.cu
+               APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX938_SINGLE_GROUP_SUM)
+endif()
+
+if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx936")
+  set_source_files_properties(src/reductions/gfx936_sum.cu PROPERTIES LANGUAGE HIP)
+  target_sources(cudf PRIVATE src/reductions/gfx936_sum.cu)
+  set_property(SOURCE src/reductions/sum.cu
+               APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX936_EXTERN_SUM)
 endif()
 
 if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx938")
@@ -1915,10 +1926,6 @@ if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx938")
                COMPILE_DEFINITIONS CUDF_GFX938_TUPLE_SORT)
   set_property(SOURCE src/join/sort_merge_join.cu APPEND PROPERTY
                COMPILE_DEFINITIONS CUDF_GFX938_JOIN_RUNS)
-  set_property(SOURCE src/groupby/hash/groupby.cu
-                      src/groupby/hash/compute_single_pass_aggs.cu
-                      src/groupby/hash/compute_single_pass_aggs_null.cu
-               APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX938_SINGLE_GROUP_SUM)
   # Select OneSweep earlier for large INT32 sorted-order indices on BW1101.
   set_property(SOURCE src/sort/sorted_order_radix.cu APPEND PROPERTY
                COMPILE_DEFINITIONS CUDF_INT32_RADIX_MERGE_LIMIT=524288)
