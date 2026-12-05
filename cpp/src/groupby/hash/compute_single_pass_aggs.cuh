@@ -50,6 +50,7 @@
 
 #include <cuco/static_set.cuh>
 #include <cuda/iterator>
+#include <cuda/std/type_traits>
 #include <thrust/for_each.h>
 
 namespace cudf::groupby::detail::hash {
@@ -81,6 +82,12 @@ std::pair<rmm::device_uvector<size_type>, bool> compute_single_pass_aggs(
     finalize_output(values, aggs, agg_results, cache, stream);
     return std::pair{std::move(unique_key_indices), has_compound_aggs};
   };
+
+#ifdef CUDF_GFX936_NESTED_GROUPBY_GLOBAL_MEMORY
+  // The gfx936 shared-memory mapping kernel can produce incorrect indices for nested keys.
+  static_assert(cuda::std::is_same_v<SetType, nullable_global_set_t>);
+  return run_aggs_by_global_mem_kernel();
+#endif
 
   // Grid size used for both index mapping and shared memory aggregation kernels.
   auto const grid_size = [&] {

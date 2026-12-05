@@ -43,15 +43,19 @@ cmake --build "build-$arch" --target cudf
 ```
 
 Set `JITIFY_DEFAULT_PREPROCESSING_ARCHITECTURES` to the same architecture when
-building and running JIT workloads. The linked HIPRTC library and private
-runtime search path are described in the [DTK build notes](dtk-gfx938.md).
+building and running JIT workloads. For JIT tests on both architectures, build
+and load the private HIPRTC forwarding library described in the
+[DTK build notes](dtk-gfx938.md#validation-on-bw1101).
 
 Both targets enable the fixed-point conversion and wide-atomic compatibility
 paths. The single-group floating-point SUM path operates on both targets,
 while the existing gfx938-specific launch and layout tuning retains its gfx938
-architecture guard. The gfx936 build isolates common SUM kernel instantiations
-to preserve Release optimization. Where the Clang workaround is enabled, a
-small set of template-heavy translation units uses lower optimization.
+architecture guard. The gfx936 build isolates common SUM and row deduplication
+kernel instantiations to preserve optimization. Both targets compile table
+membership kernels with optimization enabled. On gfx936, table membership
+uses scalar probing for nested rows, and hash GroupBy uses the global-memory
+aggregation path for nested keys. Where the Clang workaround is
+enabled, a small set of template-heavy translation units uses lower optimization.
 
 ## Validated configurations
 

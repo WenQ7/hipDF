@@ -1911,10 +1911,30 @@ if(CMAKE_HIP_ARCHITECTURES MATCHES "^gfx93[68]$")
 endif()
 
 if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx936")
+  set_property(SOURCE src/groupby/hash/compute_single_pass_aggs_null.cu
+               APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX936_NESTED_GROUPBY_GLOBAL_MEMORY)
+  set_property(SOURCE src/search/contains_table.cu
+                      src/search/contains_table_impl.cu
+                      src/search/contains_table_impl_nested.cu
+                      src/search/contains_table_impl_primitive.cu
+               APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX936_SCALAR_NESTED_CONTAINS)
   set_source_files_properties(src/reductions/gfx936_sum.cu PROPERTIES LANGUAGE HIP)
   target_sources(cudf PRIVATE src/reductions/gfx936_sum.cu)
   set_property(SOURCE src/reductions/sum.cu
                APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX936_EXTERN_SUM)
+
+  # Split the row-reduction instantiations to bound DTK compile time at -O2.
+  set(gfx936_distinct_sources
+      src/stream_compaction/gfx936_distinct_nested_nan_equal.cu
+      src/stream_compaction/gfx936_distinct_flat_nan_unequal.cu
+      src/stream_compaction/gfx936_distinct_nested_nan_unequal.cu
+  )
+  set_source_files_properties(${gfx936_distinct_sources} PROPERTIES LANGUAGE HIP)
+  target_sources(cudf PRIVATE ${gfx936_distinct_sources})
+  set_property(SOURCE src/stream_compaction/distinct_helpers.cu
+               APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX936_SPLIT_DISTINCT)
+  set_property(SOURCE src/stream_compaction/distinct_helpers.cu ${gfx936_distinct_sources}
+               APPEND PROPERTY COMPILE_OPTIONS -O2)
 endif()
 
 if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx938")
@@ -2303,12 +2323,16 @@ option(CUDF_DTK_LOW_OPT_SORT "Use bounded optimization for DTK gfx936/gfx938 sor
 if(CUDF_DTK_LOW_OPT_SORT AND CMAKE_HIP_ARCHITECTURES MATCHES "^gfx93[68]$")
   set_property(SOURCE src/sort/is_sorted.cu src/sort/sort.cu src/sort/stable_sort.cu APPEND PROPERTY COMPILE_OPTIONS -O0)
 endif()
+if(CMAKE_HIP_ARCHITECTURES MATCHES "^gfx93[68]$")
+  # DTK's unoptimized table-membership kernels can miss matches or fault on nested rows.
+  set_property(SOURCE src/search/contains_table.cu
+                      src/search/contains_table_impl_nested.cu
+               APPEND PROPERTY COMPILE_OPTIONS -O2)
+endif()
 if(CUDF_ENABLE_FAILING_OPTIMIZATION_WORKAROUNDS AND CMAKE_HIP_ARCHITECTURES STREQUAL "gfx936")
   set_property(SOURCE src/groupby/streaming_groupby/insert_first.cu
                       src/groupby/streaming_groupby/insert_subsequent.cu
                       src/groupby/streaming_groupby/insert_subsequent_nested.cu
-                      src/search/contains_table.cu
-                      src/search/contains_table_impl_nested.cu
                APPEND PROPERTY COMPILE_OPTIONS -O0)
   # Limit expensive DTK Clang optimization of large gfx936 template instantiations.
   set_property(SOURCE src/groupby/sort/sort_helper.cu
@@ -2317,7 +2341,6 @@ if(CUDF_ENABLE_FAILING_OPTIMIZATION_WORKAROUNDS AND CMAKE_HIP_ARCHITECTURES STRE
                       src/reductions/sum_of_squares.cu
                       src/reductions/unique_count.cu
                       src/reductions/unique_count_column.cu
-                      src/stream_compaction/distinct_helpers.cu
                APPEND PROPERTY COMPILE_OPTIONS -O0)
 endif()
 

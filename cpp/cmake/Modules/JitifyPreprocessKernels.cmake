@@ -67,9 +67,13 @@ function(jit_preprocess_files)
 
     # FIXME(HIP/AMD): Workaround for libhipcxx to ensure build with nostdinc++ Note: need to pass
     # _FILE_OFFSET_BITS=64 in COMMAND due to a limitation in how conda builds glibc
+    # Jitify embeds these transitive headers in the generated program.
     add_custom_command(
       OUTPUT ${ARG_OUTPUT}
-      DEPENDS jitify_preprocess "${ARG_SOURCE_DIRECTORY}/${ARG_FILE}"
+      DEPENDS jitify_preprocess
+              "${ARG_SOURCE_DIRECTORY}/${ARG_FILE}"
+              "${CUDF_SOURCE_DIR}/include/cudf/fixed_point/conv.hpp"
+              "${CUDF_SOURCE_DIR}/include/cudf/fixed_point/detail/floating_conversion.hpp"
       WORKING_DIRECTORY ${ARG_SOURCE_DIRECTORY}
       VERBATIM
       COMMAND ${CMAKE_COMMAND} -E make_directory "${jit_output_directory}"
