@@ -1,5 +1,8 @@
 # Building libcudf for BW1101 with DTK 26.10
 
+The same source branch also builds for BW151. See the [gfx936 build
+notes](dtk-gfx936.md) for its settings and the shared hipCollections dependency.
+
 This port starts from hipDF `amd-develop` at `2cc228c`. Use the matching
 `release/26.10` ROCmDS-CMake, hipMM, hipCollections and libhipcxx sources.
 Keep the build, install prefix and any dependency overrides outside the DTK
@@ -28,16 +31,15 @@ Set `CPM_rmm_SOURCE` to that hipMM source path. Add
 compiling downstream consumers against these hipMM headers. The managed
 pool capability probe then returns false. Ordinary device pools are unaffected.
 
-For libhipcxx on gfx938, apply the matching address-space query patch:
+For libhipcxx on gfx936 and gfx938, apply the matching address-space query patch:
 
 ```sh
 git -C "$LIBHIPCXX_SOURCE" apply "$HIPDF_SOURCE/cpp/cmake/thirdparty/patches/libhipcxx_gfx938_address_space.diff"
 git -C "$LIBHIPCXX_SOURCE" apply "$HIPDF_SOURCE/cpp/cmake/thirdparty/patches/libhipcxx_clang17_iter_swap.diff"
 ```
 
-Point `CPM_libhipcxx_SOURCE` at the resulting tree. This uses the DTK device
-library's local/private address predicates on gfx938; the compiler's CUDA-style
-address queries fail to lower on that target. The second patch keeps the
+Point `CPM_libhipcxx_SOURCE` at the resulting tree. The first patch uses the DTK
+device library's local/private address predicates on both targets. The second patch keeps the
 classic `iter_swap` customization point usable alongside reverse iterators'
 hidden friend with the DTK Clang 17 frontend.
 
