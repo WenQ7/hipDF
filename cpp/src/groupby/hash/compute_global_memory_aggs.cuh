@@ -35,20 +35,22 @@ namespace cudf::groupby::detail::hash {
  * @param set_ref Key hash set
  * @param num_rows Number of rows in the input keys table
  * @param stream CUDA stream used for device memory operations and kernel launches
+ * @param scratch_mr Memory resource used to allocate the temporary key indices
  * @return A device vector mapping each input row to its key index
  */
 template <typename SetRef>
 rmm::device_uvector<size_type> compute_matching_keys(bitmask_type const* row_bitmask,
                                                      SetRef set_ref,
                                                      size_type num_rows,
-                                                     rmm::cuda_stream_view stream)
+                                                     rmm::cuda_stream_view stream,
+                                                     rmm::device_async_resource_ref scratch_mr)
 {
   // Mapping from each row in the input key/value into the indices of the key.
-  rmm::device_uvector<size_type> key_indices(num_rows, stream);
+  rmm::device_uvector<size_type> key_indices(num_rows, stream, scratch_mr);
 
   // Need to set to sentinel value for rows that are null (if any).
   // The sentinel value will then be used to identify null rows instead of using the bitmask.
-  thrust::transform(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+  thrust::transform(rmm::exec_policy_nosync(stream, scratch_mr),
                     cuda::counting_iterator<size_type>(0),
                     cuda::counting_iterator<size_type>(num_rows),
                     key_indices.begin(),
@@ -79,17 +81,18 @@ std::pair<std::unique_ptr<table>, rmm::device_uvector<size_type>> compute_aggs_d
   device_span<aggregation::Kind const> d_agg_kinds,
   std::span<int8_t const> is_agg_intermediate,
   rmm::cuda_stream_view stream,
-  rmm::device_async_resource_ref mr)
+  rmm::device_async_resource_ref mr,
+  std::optional<rmm::device_async_resource_ref> async_scratch)
 {
-  auto const num_rows                = values.num_rows();
+  auto const scratch_mr = async_scratch.value_or(cudf::get_current_device_resource_ref());
+  auto const num_rows   = values.num_rows();
   auto [unique_keys, target_indices] = [&] {
-    auto matching_keys =
-      compute_matching_keys(row_bitmask, key_set.ref(cuco::op::insert_and_find), num_rows, stream);
-    auto unique_keys       = extract_populated_keys(key_set, num_rows, stream, mr);
-    auto key_transform_map = compute_key_transform_map(
-      num_rows, unique_keys, stream, cudf::get_current_device_resource_ref());
-    auto target_indices = compute_target_indices(
-      matching_keys, key_transform_map, stream, cudf::get_current_device_resource_ref());
+    auto matching_keys = compute_matching_keys(
+      row_bitmask, key_set.ref(cuco::op::insert_and_find), num_rows, stream, scratch_mr);
+    auto unique_keys =
+      extract_populated_keys(key_set, num_rows, stream, async_scratch.value_or(mr));
+    auto key_transform_map = compute_key_transform_map(num_rows, unique_keys, stream, scratch_mr);
+    auto target_indices = compute_target_indices(matching_keys, key_transform_map, stream, scratch_mr);
     return std::pair{std::move(unique_keys), std::move(target_indices)};
   }();
 
@@ -102,7 +105,7 @@ std::pair<std::unique_ptr<table>, rmm::device_uvector<size_type>> compute_aggs_d
                                           mr);
   auto d_results_ptr  = mutable_table_device_view::create(*agg_results, stream);
 
-  thrust::for_each_n(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+  thrust::for_each_n(rmm::exec_policy_nosync(stream, scratch_mr),
                      cuda::counting_iterator<int64_t>{0},
                      num_rows * static_cast<int64_t>(h_agg_kinds.size()),
                      compute_single_pass_aggs_dense_output_fn{
@@ -128,16 +131,18 @@ std::pair<std::unique_ptr<table>, rmm::device_uvector<size_type>> compute_aggs_s
   device_span<aggregation::Kind const> d_agg_kinds,
   std::span<int8_t const> is_agg_intermediate,
   rmm::cuda_stream_view stream,
-  rmm::device_async_resource_ref mr)
+  rmm::device_async_resource_ref mr,
+  std::optional<rmm::device_async_resource_ref> async_scratch)
 {
-  auto const num_rows = values.num_rows();
+  auto const intermediate_mr = async_scratch.value_or(mr);
+  auto const num_rows        = values.num_rows();
   auto const d_values = table_device_view::create(values, stream);
   auto agg_results =
-    create_results_table(num_rows, values, h_agg_kinds, is_agg_intermediate, stream, mr);
+    create_results_table(num_rows, values, h_agg_kinds, is_agg_intermediate, stream, intermediate_mr);
   auto d_results_ptr = mutable_table_device_view::create(*agg_results, stream);
 
   thrust::for_each_n(
-    rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+    rmm::exec_policy_nosync(stream, async_scratch.value_or(cudf::get_current_device_resource_ref())),
     cuda::counting_iterator<cudf::size_type>{0},
     num_rows,
     compute_single_pass_aggs_sparse_output_fn{key_set.ref(cuco::op::insert_and_find),
@@ -146,7 +151,7 @@ std::pair<std::unique_ptr<table>, rmm::device_uvector<size_type>> compute_aggs_s
                                               *d_values,
                                               *d_results_ptr});
 
-  auto unique_keys   = extract_populated_keys(key_set, num_rows, stream, mr);
+  auto unique_keys   = extract_populated_keys(key_set, num_rows, stream, intermediate_mr);
   auto dense_results = cudf::detail::gather(agg_results->view(),
                                             unique_keys,
                                             out_of_bounds_policy::DONT_CHECK,
@@ -165,7 +170,8 @@ std::pair<std::unique_ptr<table>, rmm::device_uvector<size_type>> compute_global
   device_span<aggregation::Kind const> d_agg_kinds,
   std::span<int8_t const> is_agg_intermediate,
   rmm::cuda_stream_view stream,
-  rmm::device_async_resource_ref mr)
+  rmm::device_async_resource_ref mr,
+  std::optional<rmm::device_async_resource_ref> async_scratch)
 {
   return h_agg_kinds.size() > GROUPBY_DENSE_OUTPUT_THRESHOLD
            ? compute_aggs_dense_output(row_bitmask,
@@ -175,7 +181,8 @@ std::pair<std::unique_ptr<table>, rmm::device_uvector<size_type>> compute_global
                                        d_agg_kinds,
                                        is_agg_intermediate,
                                        stream,
-                                       mr)
+                                       mr,
+                                       async_scratch)
            : compute_aggs_sparse_output_gather(row_bitmask,
                                                values,
                                                key_set,
@@ -183,7 +190,8 @@ std::pair<std::unique_ptr<table>, rmm::device_uvector<size_type>> compute_global
                                                d_agg_kinds,
                                                is_agg_intermediate,
                                                stream,
-                                               mr);
+                                               mr,
+                                               async_scratch);
 }
 
 }  // namespace cudf::groupby::detail::hash

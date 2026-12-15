@@ -15,6 +15,7 @@ using hasher_adapter_t = hasher_adapter<
   cudf::detail::row::hash::device_row_hasher<cudf::hashing::detail::default_hash, nullate::DYNAMIC>,
   cudf::detail::row::hash::device_row_hasher<cudf::hashing::detail::default_hash,
                                              nullate::DYNAMIC>>;
+using nested_probing_scheme = cuco::linear_probing<nested_contains_group_size, hasher_adapter_t>;
 
 template void dispatch_nan_comparator<true, hasher_adapter_t>(
   table_view const& haystack,
@@ -50,7 +51,7 @@ template void perform_contains(table_view const& haystack,
                                bool needles_has_nulls,
                                null_equality compare_nulls,
                                nan_equal_comparator_adapter_nested const& d_equal,
-                               cuco::linear_probing<4, hasher_adapter_t> const& probing_scheme,
+                               nested_probing_scheme const& probing_scheme,
                                rmm::device_uvector<bool>& contained,
                                rmm::cuda_stream_view stream);
 
@@ -72,7 +73,7 @@ template void perform_contains(table_view const& haystack,
                                bool needles_has_nulls,
                                null_equality compare_nulls,
                                nan_unequal_comparator_adapter_nested const& d_equal,
-                               cuco::linear_probing<4, hasher_adapter_t> const& probing_scheme,
+                               nested_probing_scheme const& probing_scheme,
                                rmm::device_uvector<bool>& contained,
                                rmm::cuda_stream_view stream);
 

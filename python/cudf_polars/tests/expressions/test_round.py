@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 
 import pytest
 
@@ -30,3 +31,11 @@ def test_round(engine: pl.GPUEngine, df, decimals):
     q = df.select(pl.col("a").round(decimals=decimals))
 
     assert_gpu_result_equal(q, engine=engine, check_exact=False)
+
+
+@pytest.mark.parametrize("precision", [7, 38])
+@pytest.mark.parametrize("decimals", [0, 1, 2])
+def test_round_decimal_preserves_scale(engine: pl.GPUEngine, precision, decimals):
+    values = [Decimal("0.50"), Decimal("2.50"), None, Decimal("-1.25")]
+    df = pl.LazyFrame({"a": values}, schema={"a": pl.Decimal(precision, 2)})
+    assert_gpu_result_equal(df.select(pl.col("a").round(decimals)), engine=engine)

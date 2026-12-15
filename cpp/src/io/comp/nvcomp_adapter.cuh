@@ -57,6 +57,18 @@ batched_args create_batched_nvcomp_args(device_span<device_span<uint8_t const> c
                                         device_span<device_span<uint8_t> const> outputs,
                                         rmm::cuda_stream_view stream);
 
+#ifdef CUDF_HIPCOMP_LEGACY_22
+batched_args create_validated_snappy_args(device_span<device_span<uint8_t const> const> inputs,
+                                          device_span<device_span<uint8_t> const> outputs,
+                                          rmm::cuda_stream_view stream);
+
+void update_snappy_decompression_results(batched_args const& args,
+                                          device_span<nvcompStatus_t const> statuses,
+                                          device_span<size_t const> actual_sizes,
+                                          device_span<codec_exec_result> results,
+                                          rmm::cuda_stream_view stream);
+#endif
+
 /**
  * @brief Prepares device arrays of input pointers and sizes for use with nvCOMP temp size APIs.
  */

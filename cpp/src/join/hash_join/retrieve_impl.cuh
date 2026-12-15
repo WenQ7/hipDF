@@ -102,7 +102,7 @@ probe_join_hash_table(
     }
   };
 
-  dispatch_join_comparator(right_table,
+  dispatch_join_comparator<Join == join_kind::INNER_JOIN>(right_table,
                            left_table,
                            preprocessed_right,
                            preprocessed_left,
@@ -174,8 +174,7 @@ hash_join<Hasher>::join_retrieve(cudf::table_view const& left,
     }
   }
 
-  auto const preprocessed_left =
-    cudf::detail::row::equality::preprocessed_table::create(left, stream);
+  auto const preprocessed_left = preprocess_probe_keys<Join>(_right, left, stream);
 
   auto join_indices = cudf::detail::probe_join_hash_table<Join>(_right,
                                                                 left,

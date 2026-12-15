@@ -40,6 +40,9 @@ from cudf.utils._numba import _setup_numba
 from cudf.utils.gpu_utils import validate_setup
 
 _setup_numba()
+# Load libcudf's device code before the runtime probe initializes HIP.
+import pylibcudf as _pylibcudf
+
 validate_setup()
 
 try:
@@ -50,6 +53,7 @@ except ImportError:
     pass
 
 del _setup_numba
+del _pylibcudf
 del validate_setup
 
 import cupy

@@ -20,7 +20,7 @@ from utils import benchmark_with_object
     "values_constructor",
     [
         range,
-        cupy.random.default_rng(2).standard_normal,
+        None,  # Initialize the CuPy generator on the benchmark's device.
         numpy.random.default_rng(2).standard_normal,
         lambda num_cols: pd.Series(range(num_cols)),
         lambda num_cols: cudf.Series(range(num_cols)),
@@ -52,6 +52,8 @@ from utils import benchmark_with_object
 def bench_construction_with_mapping(
     benchmark, num_rows, num_cols, values_constructor, index, columns, dtype
 ):
+    if values_constructor is None:
+        values_constructor = cupy.random.RandomState(seed=2).standard_normal
     benchmark(
         cudf.DataFrame,
         data={i: values_constructor(num_rows) for i in range(num_cols)},

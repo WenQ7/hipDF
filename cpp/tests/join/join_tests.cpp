@@ -28,6 +28,8 @@
 
 #include <rmm/cuda_stream_view.hpp>
 #include <rmm/device_uvector.hpp>
+#include <rmm/mr/cuda_memory_resource.hpp>
+#include <rmm/mr/limiting_resource_adaptor.hpp>
 
 #include <cuco/utility/error.hpp>
 
@@ -2035,6 +2037,82 @@ TEST_P(JoinParameterizedTest, InnerJoinCornerCase)
   auto gold_sort_order = cudf::sorted_order(gold.view());
   auto sorted_gold     = cudf::gather(gold.view(), *gold_sort_order);
   CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*sorted_gold, *sorted_result);
+}
+
+TEST_F(JoinTest, HashJoinSingleWordProbe)
+{
+  // This word's Murmur3 hash is UINT32_MAX, also the hash in an empty slot.
+  constexpr uint32_t sentinel_hash_key = 0x77c7f3b4u;
+  std::vector<uint32_t> build(79);
+  std::iota(build.begin(), build.end(), 0u);
+  build.push_back(sentinel_hash_key);
+  column_wrapper<uint32_t> right(build.begin(), build.end());
+
+  for (auto load_factor : {0.5, 1.0}) {
+    cudf::hash_join const join{
+      cudf::table_view{{right}}, cudf::nullable_join::NO, cudf::null_equality::EQUAL, load_factor};
+    auto check = [&](std::vector<uint32_t> const& probe) {
+      column_wrapper<uint32_t> left(probe.begin(), probe.end());
+      auto const result = join.inner_join(cudf::table_view{{left}});
+      std::vector<int32_t> expected_left;
+      std::vector<int32_t> expected_right;
+      for (std::size_t i = 0; i < probe.size(); ++i) {
+        for (std::size_t j = 0; j < build.size(); ++j) {
+          if (probe[i] == build[j]) {
+            expected_left.push_back(static_cast<int32_t>(i));
+            expected_right.push_back(static_cast<int32_t>(j));
+          }
+        }
+      }
+      ASSERT_EQ(result.first->size(), expected_left.size());
+      ASSERT_EQ(result.second->size(), expected_right.size());
+      if (expected_left.empty()) { return; }
+      column_wrapper<int32_t> left_map(expected_left.begin(), expected_left.end());
+      column_wrapper<int32_t> right_map(expected_right.begin(), expected_right.end());
+      auto const [gold, actual] = gather_maps_as_tables(left_map, right_map, result);
+      CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*gold, *actual);
+    };
+
+    // Exercise multiple waves and a partial wave, including repeated probe keys.
+    std::vector<uint32_t> probe(137);
+    std::iota(probe.begin(), probe.end(), 100u);
+    check(probe);
+    for (std::size_t i = 0; i < probe.size(); i += 3) { probe[i] = build[i % build.size()]; }
+    probe.back() = sentinel_hash_key;
+    check(probe);
+    for (auto& key : probe) { key = build[key % build.size()]; }
+    check(probe);
+  }
+}
+
+TEST_F(JoinTest, HashJoinSingleWordLimitedMemory)
+{
+  // Limit the output resource to two aligned allocations, too small for the probe cache.
+  rmm::mr::limiting_resource_adaptor limited{rmm::mr::cuda_memory_resource{}, 512};
+  std::vector<int32_t> probe(257, -1);
+  probe.back() = 3;
+  column_wrapper<int32_t> left(probe.begin(), probe.end());
+  column_wrapper<int32_t> right{{3, 4}};
+  cudf::hash_join const join{cudf::table_view{{right}}, cudf::null_equality::EQUAL};
+  auto const result = join.inner_join(
+    cudf::table_view{{left}}, std::nullopt, cudf::get_default_stream(), limited);
+  column_wrapper<int32_t> left_map{{256}};
+  column_wrapper<int32_t> right_map{{0}};
+  auto const [gold, actual] = gather_maps_as_tables(left_map, right_map, result);
+  CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*gold, *actual);
+}
+
+TEST_F(JoinTest, HashJoinSingleWordMultipleMatches)
+{
+  // The result has as many rows as the probe, despite a miss and a duplicate build key.
+  column_wrapper<int32_t> right{{-1, 4, -1, 6}};
+  column_wrapper<int32_t> left{{9, 4, -1, 6}};
+  cudf::hash_join const join{cudf::table_view{{right}}, cudf::null_equality::EQUAL};
+  auto const result = join.inner_join(cudf::table_view{{left}});
+  column_wrapper<int32_t> left_map{{1, 2, 2, 3}};
+  column_wrapper<int32_t> right_map{{1, 0, 2, 3}};
+  auto const [gold, actual] = gather_maps_as_tables(left_map, right_map, result);
+  CUDF_TEST_EXPECT_TABLES_EQUIVALENT(*gold, *actual);
 }
 
 TEST_F(JoinTest, HashJoinSequentialProbes)

@@ -2330,6 +2330,7 @@ writer::impl::impl(std::vector<std::unique_ptr<data_sink>> sinks,
     _kv_meta(options.get_key_value_metadata()),
     _single_write_mode(mode),
     _out_sink(std::move(sinks)),
+    _host_buffers(options.get_sink().buffers()),
     _compression_statistics{options.get_compression_statistics()}
 {
   if (options.get_metadata()) {
@@ -2371,6 +2372,7 @@ writer::impl::impl(std::vector<std::unique_ptr<data_sink>> sinks,
     _kv_meta(options.get_key_value_metadata()),
     _single_write_mode(mode),
     _out_sink(std::move(sinks)),
+    _host_buffers(options.get_sink().buffers()),
     _compression_statistics{options.get_compression_statistics()}
 {
   if (options.get_metadata()) {
@@ -2486,6 +2488,27 @@ void writer::impl::write_parquet_data_to_sink(
 
   if (num_rowgroups != 0) {
     std::vector<std::future<void>> write_tasks;
+
+    // Keep vector storage stable across the async writes for this batch. The encoded
+    // lengths are known now, while the footer is only serialized when we close the file.
+    for (size_t p = 0; p < _host_buffers.size(); ++p) {
+      auto& buffer       = *_host_buffers[p];
+      auto const& groups = _agg_meta->file(p).row_groups;
+      auto required      = buffer.size();
+      for (auto r = global_rowgroup_base[p]; r < groups.size(); ++r) {
+        auto const bytes = static_cast<size_t>(groups[r].total_compressed_size.value_or(0));
+        CUDF_EXPECTS(bytes <= buffer.max_size() - required, "Parquet output exceeds buffer limit");
+        required += bytes;
+      }
+      if (required <= buffer.capacity()) { continue; }
+
+      // Allow for the footer and preserve geometric growth across chunked writes.
+      auto const footer_hint =
+        sizeof(FileMetaData) + groups.size() * (sizeof(RowGroup) + num_columns * sizeof(ColumnChunk));
+      auto const growth = std::min(buffer.size(), buffer.max_size() - buffer.size());
+      buffer.reserve(std::max(required + std::min(footer_hint, buffer.max_size() - required),
+                              buffer.size() + growth));
+    }
 
     for (auto r = 0; r < static_cast<int>(num_rowgroups); r++) {
       int const p        = rg_to_part[r];

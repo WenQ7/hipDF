@@ -78,6 +78,23 @@ def test_constant_n_no_replace_too_large_raises(df):
         df.groupby("a").sample(n=3)
 
 
+def test_seeded_sample_many_groups():
+    groups = 600
+    df = cudf.DataFrame(
+        {"key": list(range(groups)) * 3, "row": range(groups * 3)}
+    )
+    grouped = df.groupby("key")
+    seed = 2**80 + 17
+    result = grouped.sample(n=2, random_state=seed)
+    assert_eq(result, grouped.sample(n=2, random_state=seed))
+    assert not result.row.equals(
+        grouped.sample(n=2, random_state=seed + 1).row
+    )
+    assert len(result) == 2 * groups
+    assert result.row.is_unique
+    assert (result.groupby("key").size() == 2).all()
+
+
 @pytest.mark.parametrize("n", [1, 2, 3])
 def test_constant_n_replace(df, by, n):
     result = df.groupby(by).sample(n=n, replace=True).sort_values("a")

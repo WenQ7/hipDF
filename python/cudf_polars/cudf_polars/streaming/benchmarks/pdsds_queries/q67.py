@@ -10,7 +10,11 @@ from typing import TYPE_CHECKING
 import polars as pl
 
 from cudf_polars.streaming.benchmarks.pdsds_parameters import load_parameters
-from cudf_polars.streaming.benchmarks.utils import QueryResult, get_data
+from cudf_polars.streaming.benchmarks.utils import (
+    QueryResult,
+    get_data,
+    group_by_rollup,
+)
 
 if TYPE_CHECKING:
     from cudf_polars.streaming.benchmarks.utils import RunConfig
@@ -69,134 +73,6 @@ def duckdb_impl(run_config: RunConfig) -> str:
                 ,rk
         limit 100;
     """
-
-
-def _build_rollup_levels(
-    base_data: pl.LazyFrame,
-    full_cols: list[str],
-    rollup_specs: list[tuple[list[str], dict[str, pl.DataType]]],
-) -> pl.LazyFrame:
-    levels: list[pl.LazyFrame] = []
-
-    for grp_cols, null_cols in rollup_specs:
-        lf = (
-            base_data.group_by(grp_cols).agg(
-                pl.col("sales_amount").sum().alias("sumsales")
-            )
-            if grp_cols
-            else base_data.select(pl.col("sales_amount").sum().alias("sumsales"))
-        )
-
-        if null_cols:
-            lf = lf.with_columns(
-                [pl.lit(None, dtype=dt).alias(col) for col, dt in null_cols.items()]
-            )
-
-        lf = lf.select(
-            [*(c for c in full_cols if c in grp_cols or c in null_cols), "sumsales"]
-        )
-
-        missing = [c for c in full_cols if c not in grp_cols and c not in null_cols]
-        if missing:
-            lf = lf.with_columns([pl.lit(None).alias(c) for c in missing]).select(
-                [*full_cols, "sumsales"]
-            )
-
-        levels.append(lf)
-
-    return pl.concat(levels)
-
-
-rollup_specs: list[tuple[list[str], dict[str, pl.DataType]]] = [
-    (
-        [
-            "i_category",
-            "i_class",
-            "i_brand",
-            "i_product_name",
-            "d_year",
-            "d_qoy",
-            "d_moy",
-            "s_store_id",
-        ],
-        {},
-    ),
-    (
-        [
-            "i_category",
-            "i_class",
-            "i_brand",
-            "i_product_name",
-            "d_year",
-            "d_qoy",
-            "d_moy",
-        ],
-        {"s_store_id": pl.String()},
-    ),
-    (
-        ["i_category", "i_class", "i_brand", "i_product_name", "d_year", "d_qoy"],
-        {"d_moy": pl.Int64(), "s_store_id": pl.String()},
-    ),
-    (
-        ["i_category", "i_class", "i_brand", "i_product_name", "d_year"],
-        {"d_qoy": pl.Int64(), "d_moy": pl.Int64(), "s_store_id": pl.String()},
-    ),
-    (
-        ["i_category", "i_class", "i_brand", "i_product_name"],
-        {
-            "d_year": pl.Int64(),
-            "d_qoy": pl.Int64(),
-            "d_moy": pl.Int64(),
-            "s_store_id": pl.String(),
-        },
-    ),
-    (
-        ["i_category", "i_class", "i_brand"],
-        {
-            "i_product_name": pl.String(),
-            "d_year": pl.Int64(),
-            "d_qoy": pl.Int64(),
-            "d_moy": pl.Int64(),
-            "s_store_id": pl.String(),
-        },
-    ),
-    (
-        ["i_category", "i_class"],
-        {
-            "i_brand": pl.String(),
-            "i_product_name": pl.String(),
-            "d_year": pl.Int64(),
-            "d_qoy": pl.Int64(),
-            "d_moy": pl.Int64(),
-            "s_store_id": pl.String(),
-        },
-    ),
-    (
-        ["i_category"],
-        {
-            "i_class": pl.String(),
-            "i_brand": pl.String(),
-            "i_product_name": pl.String(),
-            "d_year": pl.Int64(),
-            "d_qoy": pl.Int64(),
-            "d_moy": pl.Int64(),
-            "s_store_id": pl.String(),
-        },
-    ),
-    (
-        [],
-        {
-            "i_category": pl.String(),
-            "i_class": pl.String(),
-            "i_brand": pl.String(),
-            "i_product_name": pl.String(),
-            "d_year": pl.Int64(),
-            "d_qoy": pl.Int64(),
-            "d_moy": pl.Int64(),
-            "s_store_id": pl.String(),
-        },
-    ),
-]
 
 
 def polars_impl(run_config: RunConfig) -> QueryResult:
@@ -261,7 +137,9 @@ def polars_impl(run_config: RunConfig) -> QueryResult:
         "s_store_id",
     ]
 
-    rollup_data = _build_rollup_levels(base_data, full_cols, rollup_specs)
+    rollup_data = group_by_rollup(
+        base_data, full_cols, sumsales=pl.col("sales_amount").sum()
+    )
 
     ranked = rollup_data.with_columns(
         pl.col("sumsales")

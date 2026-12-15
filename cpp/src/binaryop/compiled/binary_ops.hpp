@@ -157,6 +157,14 @@ std::optional<data_type> get_common_type(data_type out, data_type lhs, data_type
  */
 bool is_supported_operation(data_type out, data_type lhs, data_type rhs, binary_operator op);
 
+// Dispatches matching INT32 columns to a typed addition kernel.
+void apply_add(mutable_column_view& out,
+               column_view const& lhs,
+               column_view const& rhs,
+               bool is_lhs_scalar,
+               bool is_rhs_scalar,
+               rmm::cuda_stream_view stream);
+
 // Defined in individual .cu files.
 /**
  * @brief Deploys single type or double type dispatcher that runs binary operation on each element

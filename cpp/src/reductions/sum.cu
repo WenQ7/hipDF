@@ -5,6 +5,12 @@
 
 #include "simple.cuh"
 
+#ifdef CUDF_GFX936_EXTERN_SUM
+#define CUDF_GFX936_SUM_INSTANTIATION extern template
+#include "gfx936_sum_instantiations.cuh"
+#undef CUDF_GFX936_SUM_INSTANTIATION
+#endif
+
 #include <cudf/dictionary/dictionary_column_view.hpp>
 #include <cudf/reduction/detail/reduction_functions.hpp>
 #include <cudf/utilities/memory_resource.hpp>

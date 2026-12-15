@@ -108,6 +108,22 @@ class union_member {
   }
 };
 
+// A string has no usable sentinel for an empty partial reduction.
+template <typename E>
+__device__ void merge_extrema(E& minimum, E& maximum, uint8_t& valid, E lo, E hi)
+{
+  if constexpr (std::is_same_v<E, string_view>) {
+    if (!valid) {
+      minimum = lo;
+      maximum = hi;
+      valid   = true;
+      return;
+    }
+  }
+  minimum = cuda::std::min<E>(minimum, lo);
+  maximum = cuda::std::max<E>(maximum, hi);
+}
+
 /**
  * @brief Templated structure used for merging and gathering of statistics chunks
  *
@@ -146,13 +162,7 @@ struct typed_statistics_chunk<T, true> {
   {
     non_nulls++;
     auto const value = detail::extrema_type<T>::convert(elem);
-    if constexpr (std::is_same_v<E, string_view>) {
-      minimum_value = has_minmax ? cuda::std::min<E>(minimum_value, value) : value;
-      maximum_value = has_minmax ? cuda::std::max<E>(maximum_value, value) : value;
-    } else {
-      minimum_value = cuda::std::min<E>(minimum_value, value);
-      maximum_value = cuda::std::max<E>(maximum_value, value);
-    }
+    merge_extrema<E>(minimum_value, maximum_value, has_minmax, value, value);
     aggregate += detail::aggregation_type<T>::convert(elem);
     has_minmax = true;
   }
@@ -160,16 +170,8 @@ struct typed_statistics_chunk<T, true> {
   __device__ void reduce(statistics_chunk const& chunk)
   {
     if (chunk.has_minmax) {
-      if constexpr (std::is_same_v<E, string_view>) {
-        E const min_value = union_member::get<E>(chunk.min_value);
-        E const max_value = union_member::get<E>(chunk.max_value);
-        minimum_value = has_minmax ? cuda::std::min<E>(minimum_value, min_value) : min_value;
-        maximum_value = has_minmax ? cuda::std::max<E>(maximum_value, max_value) : max_value;
-        has_minmax = true;
-      } else {
-        minimum_value = cuda::std::min<E>(minimum_value, union_member::get<E>(chunk.min_value));
-        maximum_value = cuda::std::max<E>(maximum_value, union_member::get<E>(chunk.max_value));
-      }
+      merge_extrema<E>(minimum_value, maximum_value, has_minmax,
+                       union_member::get<E>(chunk.min_value), union_member::get<E>(chunk.max_value));
     }
     if (chunk.has_sum) { aggregate += union_member::get<A>(chunk.sum); }
     non_nulls += chunk.non_nulls;
@@ -199,29 +201,15 @@ struct typed_statistics_chunk<T, false> {
   {
     non_nulls++;
     auto const value = detail::extrema_type<T>::convert(elem);
-    if constexpr (std::is_same_v<E, string_view>) {
-      minimum_value = has_minmax ? cuda::std::min<E>(minimum_value, value) : value;
-      maximum_value = has_minmax ? cuda::std::max<E>(maximum_value, value) : value;
-    } else {
-      minimum_value = cuda::std::min<E>(minimum_value, value);
-      maximum_value = cuda::std::max<E>(maximum_value, value);
-    }
+    merge_extrema<E>(minimum_value, maximum_value, has_minmax, value, value);
     has_minmax    = true;
   }
 
   __device__ void reduce(statistics_chunk const& chunk)
   {
     if (chunk.has_minmax) {
-      if constexpr (std::is_same_v<E, string_view>) {
-        E const min_value = union_member::get<E>(chunk.min_value);
-        E const max_value = union_member::get<E>(chunk.max_value);
-        minimum_value = has_minmax ? cuda::std::min<E>(minimum_value, min_value) : min_value;
-        maximum_value = has_minmax ? cuda::std::max<E>(maximum_value, max_value) : max_value;
-        has_minmax = true;
-      } else {
-        minimum_value = cuda::std::min<E>(minimum_value, union_member::get<E>(chunk.min_value));
-        maximum_value = cuda::std::max<E>(maximum_value, union_member::get<E>(chunk.max_value));
-      }
+      merge_extrema<E>(minimum_value, maximum_value, has_minmax,
+                       union_member::get<E>(chunk.min_value), union_member::get<E>(chunk.max_value));
     }
     non_nulls += chunk.non_nulls;
     null_count += chunk.null_count;

@@ -214,6 +214,35 @@ void batched_copy(InputIts input_iterators,
                                          stream.value()));
 }
 
+#ifdef CUDF_GFX938_JOIN_RUNS
+template <typename OrderIterator>
+__global__ void emit_join_runs(size_type const* rows,
+                               size_type const* counts,
+                               int64_t const* offsets,
+                               size_type const* starts,
+                               size_type run_count,
+                               OrderIterator order,
+                               size_type const* left_mapping,
+                               size_type* smaller_output,
+                               size_type* larger_output)
+{
+  constexpr int lanes = 32;
+  auto const tid = int64_t{blockIdx.x} * blockDim.x + threadIdx.x;
+  auto const lane = threadIdx.x % lanes;
+  for (auto run = tid / lanes; run < run_count; run += int64_t{gridDim.x} * blockDim.x / lanes) {
+    auto const row = rows[run];
+    auto const size = counts[row];
+    auto const pos = offsets[row];
+    auto const start = starts[run];
+    auto const probe_index = left_mapping == nullptr ? row : left_mapping[row];
+    for (int64_t i = lane; i < size; i += lanes) {
+      smaller_output[pos + i] = order[start + i];
+      larger_output[pos + i] = probe_index;
+    }
+  }
+}
+#endif
+
 template <typename LargerIterator, typename SmallerIterator>
 class merge {
  private:
@@ -251,7 +280,8 @@ class merge {
 
   std::pair<std::unique_ptr<rmm::device_uvector<size_type>>,
             std::unique_ptr<rmm::device_uvector<size_type>>>
-  inner(rmm::cuda_stream_view stream, rmm::device_async_resource_ref mr);
+  inner(rmm::cuda_stream_view stream, rmm::device_async_resource_ref mr,
+        size_type const* left_mapping = nullptr, size_type const* right_mapping = nullptr);
 
   std::pair<std::unique_ptr<rmm::device_uvector<size_type>>,
             std::unique_ptr<rmm::device_uvector<size_type>>>
@@ -305,7 +335,9 @@ template <typename LargerIterator, typename SmallerIterator>
 std::pair<std::unique_ptr<rmm::device_uvector<size_type>>,
           std::unique_ptr<rmm::device_uvector<size_type>>>
 merge<LargerIterator, SmallerIterator>::inner(rmm::cuda_stream_view stream,
-                                              rmm::device_async_resource_ref mr)
+                                              rmm::device_async_resource_ref mr,
+                                              size_type const* left_mapping,
+                                              size_type const* right_mapping)
 {
   auto temp_mr               = cudf::get_current_device_resource_ref();
   auto const has_nulls       = has_nested_nulls(smaller) or has_nested_nulls(larger);
@@ -346,6 +378,44 @@ merge<LargerIterator, SmallerIterator>::inner(rmm::cuda_stream_view stream,
                          int64_t{0});
   auto const total_matches = static_cast<std::size_t>(last_element.value(stream));
 
+#ifdef CUDF_GFX938_JOIN_RUNS
+  if (count_matches >= 256 && total_matches / static_cast<std::size_t>(count_matches) >= 64) {
+    rmm::device_uvector<size_type> first_match(count_matches, stream, temp_mr);
+    auto const comparator    = tt_comparator->less<true>(nullate::DYNAMIC{has_nulls});
+    auto smaller_it = cuda::transform_iterator(
+      sorted_smaller_order_begin,
+      cuda::proclaim_return_type<detail::row::lhs_index_type>(
+        [] __device__(size_type idx) { return static_cast<detail::row::lhs_index_type>(idx); }));
+    auto larger_it = cuda::transform_iterator(
+      nonzero_matches.begin(),
+      cuda::proclaim_return_type<detail::row::rhs_index_type>(
+        [] __device__(size_type idx) { return static_cast<detail::row::rhs_index_type>(idx); }));
+    thrust::lower_bound(rmm::exec_policy_nosync(stream, temp_mr),
+                        smaller_it, smaller_it + smaller_numrows,
+                        larger_it, larger_it + count_matches, first_match.begin(), comparator);
+    auto small = std::make_unique<rmm::device_uvector<size_type>>(total_matches, stream, mr);
+    auto large = std::make_unique<rmm::device_uvector<size_type>>(total_matches, stream, mr);
+    constexpr int threads = 256;
+    auto const blocks = std::min<int64_t>((int64_t{count_matches} + 7) / 8, 65536);
+    auto const emit = [&](auto order) {
+      emit_join_runs<<<blocks, threads, 0, stream.value()>>>(
+        nonzero_matches.data(), match_counts->data(), match_offsets.data(), first_match.data(),
+        count_matches, order, left_mapping, small->data(), large->data());
+    };
+    if (right_mapping) {
+      // Compose the permutation once per build row, before expanding duplicate matches.
+      rmm::device_uvector<size_type> order(smaller_numrows, stream, temp_mr);
+      thrust::transform(rmm::exec_policy_nosync(stream, temp_mr), sorted_smaller_order_begin,
+                        sorted_smaller_order_end, order.begin(),
+                        [right_mapping] __device__(size_type row) { return right_mapping[row]; });
+      emit(order.begin());
+    } else {
+      emit(sorted_smaller_order_begin);
+    }
+    CUDF_CUDA_TRY(cudaPeekAtLastError());
+    return {std::move(small), std::move(large)};
+  }
+#endif
   // populate larger indices
   auto larger_indices =
     cudf::detail::make_zeroed_device_uvector_async<size_type>(total_matches, stream, mr);
@@ -437,6 +507,15 @@ merge<LargerIterator, SmallerIterator>::inner(rmm::cuda_stream_view stream,
                                     index_mapping<SmallerIterator>{sorted_smaller_order_begin},
                                     stream.value()));
 
+  auto const restore = [&](auto& indices, size_type const* mapping) {
+    if (mapping) {
+      CUDF_CUDA_TRY(cub::DeviceTransform::Transform(
+        indices.begin(), indices.begin(), indices.size(),
+        index_mapping<size_type const*>{mapping}, stream.value()));
+    }
+  };
+  restore(larger_indices, left_mapping);
+  restore(smaller_indices, right_mapping);
   return {std::make_unique<rmm::device_uvector<size_type>>(std::move(smaller_indices)),
           std::make_unique<rmm::device_uvector<size_type>>(std::move(larger_indices))};
 }
@@ -924,9 +1003,21 @@ sort_merge_join::inner_join(table_view const& left,
     preprocessed_right._null_processed_table_view,
     preprocessed_left._null_processed_table_view,
     [this, &preprocessed_left, stream, mr](auto& obj) {
+#ifdef CUDF_GFX938_JOIN_RUNS
+      std::optional<rmm::device_uvector<size_type>> left_mapping, right_mapping;
+      if (compare_nulls == null_equality::UNEQUAL) {
+        if (has_nested_nulls(preprocessed_left._table_view))
+          left_mapping.emplace(preprocessed_left.map_table_to_unprocessed(stream));
+        if (has_nested_nulls(preprocessed_right._table_view))
+          right_mapping.emplace(preprocessed_right.map_table_to_unprocessed(stream));
+      }
+      auto [preprocessed_right_indices, preprocessed_left_indices] =
+        obj.inner(stream, mr, left_mapping ? left_mapping->data() : nullptr,
+                  right_mapping ? right_mapping->data() : nullptr);
+#else
       auto [preprocessed_right_indices, preprocessed_left_indices] = obj.inner(stream, mr);
-      postprocess_indices(
-        preprocessed_left, *preprocessed_right_indices, *preprocessed_left_indices, stream);
+      postprocess_indices(preprocessed_left, *preprocessed_right_indices, *preprocessed_left_indices, stream);
+#endif
       return std::pair{std::move(preprocessed_left_indices), std::move(preprocessed_right_indices)};
     },
     stream);

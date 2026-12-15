@@ -13,6 +13,9 @@ class NvcompJni {
     NativeDepsLoader.loadNativeDeps();
   }
 
+  /** Whether the native backend was built with batched Zstandard support. */
+  static native boolean isBatchedZstdAvailable();
+
   // For lz4
   /**
    * Get the temporary workspace size required to perform compression of entire LZ4 batch.

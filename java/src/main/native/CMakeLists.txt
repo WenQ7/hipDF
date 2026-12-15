@@ -72,12 +72,6 @@ message(VERBOSE "CUDF_JNI: Link with libcudf statically: ${CUDF_JNI_LIBCUDF_STAT
 # ##################################################################################################
 # * compiler options ------------------------------------------------------------------------------
 
-set(CUDF_CXX_FLAGS "")
-set(CUDF_CUDA_FLAGS "")
-set(CUDF_CXX_DEFINITIONS "")
-set(CUDF_CUDA_DEFINITIONS "")
-set(CUDF_CUDA_FLAGS "-Wno-c++11-narrowing-const-reference")
-
 add_compile_definitions(HIP_ENABLE_WARP_SYNC_BUILTINS)
 
 rapids_find_package(HIP REQUIRED)
@@ -122,10 +116,10 @@ endif()
 
 rapids_find_package(cudf REQUIRED)
 
-get_target_property(CUDF_CXX_FLAGS cudf::cudf CUDF_CXX_FLAGS)
-get_target_property(CUDF_CUDA_FLAGS cudf::cudf CUDF_CUDA_FLAGS)
-get_target_property(CUDF_CXX_DEFINITIONS cudf::cudf CUDF_CXX_DEFINITIONS)
-get_target_property(CUDF_CUDA_DEFINITIONS cudf::cudf CUDF_CUDA_DEFINITIONS)
+get_property(CUDF_CXX_FLAGS TARGET cudf::cudf PROPERTY CUDF_CXX_FLAGS)
+get_property(CUDF_HIP_FLAGS TARGET cudf::cudf PROPERTY CUDF_HIP_FLAGS)
+get_property(CUDF_CXX_DEFINITIONS TARGET cudf::cudf PROPERTY CUDF_CXX_DEFINITIONS)
+get_property(CUDF_GPU_DEFINITIONS TARGET cudf::cudf PROPERTY CUDF_GPU_DEFINITIONS)
 
 # The Java/JNI build always triggers static builds of both libcudf itself and its dependencies, and
 # therefore needs all of them to be installed to link against later.
@@ -268,12 +262,12 @@ set_target_properties(
 
 target_compile_options(
   cudfjni PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_FLAGS}>"
-                  "$<$<COMPILE_LANGUAGE:HIP>:${CUDF_CUDA_FLAGS}>"
+                  "$<$<COMPILE_LANGUAGE:HIP>:-Wno-c++11-narrowing-const-reference;${CUDF_HIP_FLAGS}>"
 )
 
 target_compile_definitions(
   cudfjni PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_DEFINITIONS}>"
-                 "$<$<COMPILE_LANGUAGE:HIP>:${CUDF_CUDA_DEFINITIONS}>"
+                 "$<$<COMPILE_LANGUAGE:HIP>:${CUDF_GPU_DEFINITIONS}>"
 )
 target_link_options(cudfjni PRIVATE "-Wl,--no-undefined")
 

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "jit/format.hpp"
 #include "jit/row_ir.hpp"
 
 #include "runtime/context.hpp"
@@ -10,7 +11,6 @@
 #include <cudf/column/column_factories.hpp>
 
 #include <algorithm>
-#include <format>
 #include <iostream>
 #include <iterator>
 #include <numeric>
@@ -27,12 +27,12 @@ namespace row_ir {
 std::string cuda_type(cudf::data_type type, bool nullable)
 {
   auto name = type_to_name(type);
-  return nullable ? std::format("cuda::std::optional<{}>", name) : name;
+  return nullable ? cudf::jit::format("cuda::std::optional<{}>", name) : name;
 }
 
 std::string instance_context::make_tmp_id()
 {
-  return std::format("{}{}", tmp_prefix_, num_tmp_vars_++);
+  return cudf::jit::format("{}{}", tmp_prefix_, num_tmp_vars_++);
 }
 
 bool instance_context::has_nulls() const { return has_nulls_; }
@@ -62,7 +62,7 @@ std::string get_input::generate_code(instance_context& ctx,
 {
   switch (info.id) {
     case target::CUDA: {
-      return std::format(
+      return cudf::jit::format(
         "{} {} = {};", cuda_type(type_, ctx.has_nulls()), id_, instance.inputs[input_].id);
     }
     default:
@@ -102,7 +102,7 @@ std::string set_output::generate_code(instance_context& ctx,
   switch (info.id) {
     case target::CUDA: {
       auto source_code = source_->generate_code(ctx, info, instance);
-      return std::format(
+      return cudf::jit::format(
         "{}\n"
         "{} {} = {};\n"
         "*{} = {};",
@@ -300,7 +300,7 @@ std::string operation::generate_code(instance_context& ctx,
 
   for (auto& arg : operands_) {
     operands_code =
-      std::format("{}{}{}", operands_code, arg->generate_code(ctx, info, instance), "\n");
+      cudf::jit::format("{}{}{}", operands_code, arg->generate_code(ctx, info, instance), "\n");
   }
 
   auto operation_code = [&]() {
@@ -313,10 +313,10 @@ std::string operation::generate_code(instance_context& ctx,
                                                 operands_.end(),
                                                 std::string{first_operand},
                                                 [](auto const& a, auto& node) {
-                                                  return std::format("{}, {}", a, node->get_id());
+                                                  return cudf::jit::format("{}, {}", a, node->get_id());
                                                 });
 
-        auto cuda = std::format(
+        auto cuda = cudf::jit::format(
           "{} {} = cudf::ast::detail::operator_functor<cudf::ast::ast_operator::{}, "
           "{}>{{}}({});",
           cuda_type(type_, ctx.has_nulls()),
@@ -365,7 +365,7 @@ void filter_predicate::instantiate(instance_context& ctx, instance_info const& i
   switch (info.id) {
     case target::CUDA: {
       auto source_code = source_->generate_code(ctx, info, instance);
-      return std::format(
+      return cudf::jit::format(
         "{}\n"
         "bool {} = cudf::ast::detail::flatten_predicate({});\n",
         source_code,
@@ -431,7 +431,7 @@ table_view const& resolve_table(ast_column_input_spec const& in, ast_args const&
 void ast_converter::add_input_var(ast_column_input_spec const& in, ast_args const& args)
 {
   // TODO(lamarrr): consider mangling column name to make debugging easier
-  auto id   = std::format("in_{}", input_vars_.size());
+  auto id   = cudf::jit::format("in_{}", input_vars_.size());
   auto type = resolve_table(in, args).column(in.column).type();
   input_vars_.emplace_back(std::move(id), type);
 }
@@ -439,14 +439,14 @@ void ast_converter::add_input_var(ast_column_input_spec const& in, ast_args cons
 void ast_converter::add_input_var(ast_scalar_input_spec const& in,
                                   [[maybe_unused]] ast_args const& args)
 {
-  auto id   = std::format("in_{}", input_vars_.size());
+  auto id   = cudf::jit::format("in_{}", input_vars_.size());
   auto type = in.ref.get().type();
   input_vars_.emplace_back(std::move(id), type);
 }
 
 void ast_converter::add_output_var()
 {
-  auto id = std::format("out_{}", output_vars_.size());
+  auto id = cudf::jit::format("out_{}", output_vars_.size());
   output_vars_.emplace_back(std::move(id));
 }
 
@@ -528,7 +528,7 @@ std::tuple<null_aware, output_nullability> ast_converter::generate_code(target t
   std::string body;
 
   for (auto& ir : output_irs_) {
-    body = std::format("{}{}{}", body, ir->generate_code(instance_ctx, target, instance), "\n");
+    body = cudf::jit::format("{}{}{}", body, ir->generate_code(instance_ctx, target, instance), "\n");
   }
 
   switch (target.id) {
@@ -538,12 +538,12 @@ std::tuple<null_aware, output_nullability> ast_converter::generate_code(target t
           auto const& var  = output_vars_[i];
           auto const& ir   = output_irs_[i];
           auto output_type = ir->get_type();
-          return std::format("{}* {}", cuda_type(output_type, instance_ctx.has_nulls()), var.id);
+          return cudf::jit::format("{}* {}", cuda_type(output_type, instance_ctx.has_nulls()), var.id);
         };
 
         auto input_decl = [&](size_t i) {
           auto const& var = input_vars_[i];
-          return std::format("{} {}", cuda_type(var.type, instance_ctx.has_nulls()), var.id);
+          return cudf::jit::format("{} {}", cuda_type(var.type, instance_ctx.has_nulls()), var.id);
         };
 
         std::vector<std::string> params_decls;
@@ -566,11 +566,11 @@ std::tuple<null_aware, output_nullability> ast_converter::generate_code(target t
               params_decls.begin() + 1,
               params_decls.end(),
               params_decls[0],
-              [](auto const& a, auto const& b) { return std::format("{}, {}", a, b); });
+              [](auto const& a, auto const& b) { return cudf::jit::format("{}, {}", a, b); });
           }
         }();
 
-        code_ = std::format(
+        code_ = cudf::jit::format(
           R"***(
 __device__ void expression({})
 {{

@@ -91,11 +91,11 @@ public class NativeDepsLoader {
       // when launching kernels through the HIP
       // runtime. If this is problematic, we need to revisit this later.
       try {
-        Arrays.asList(loadOrder).stream().forEach(s -> {
-          for (String lib:s) {
+        for (String[] stage : loadOrder) {
+          for (String lib : stage) {
             System.loadLibrary(lib);
           }
-        });
+        }
         loaded = true;
       } catch (Throwable t) {
         log.error("Could not load cudf jni library...", t);

@@ -194,7 +194,7 @@ class UnaryFunction(Expr):
                 round_mode,
             ) = self.options
             (values,) = (child.evaluate(df, context=context) for child in self.children)
-            return Column(
+            rounded = Column(
                 plc.round.round(
                     values.obj,
                     decimal_places,
@@ -206,7 +206,9 @@ class UnaryFunction(Expr):
                     stream=df.stream,
                 ),
                 dtype=self.dtype,
-            ).sorted_like(values)  # pragma: no cover
+            )
+            # Polars retains the input decimal scale when rounding to fewer places.
+            return rounded.astype(self.dtype, stream=df.stream).sorted_like(values)
         elif self.name == "unique":
             (maintain_order,) = self.options
             (values,) = (child.evaluate(df, context=context) for child in self.children)

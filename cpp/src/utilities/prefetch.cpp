@@ -30,6 +30,10 @@
 
 #include <rmm/cuda_device.hpp>
 
+#ifdef __HIP_PLATFORM_AMD__
+#include <hip/hip_runtime_api.h>
+#endif
+
 #include <atomic>
 #include <iostream>
 
@@ -66,6 +70,17 @@ cudaError_t prefetch_noexcept(void const* ptr,
     if (detail::debug()) { std::cerr << "Skipping prefetch of size 0" << std::endl; }
     return cudaSuccess;
   }
+#ifdef __HIP_PLATFORM_AMD__
+  // Some HIP runtimes accept unmanaged pointers here but fault on a subsequent copy.
+  hipPointerAttribute_t attributes{};
+  auto const status = hipPointerGetAttributes(&attributes, ptr);
+  if (status == hipErrorInvalidValue) {
+    static_cast<void>(hipGetLastError());
+    return cudaSuccess;
+  }
+  if (status != hipSuccess) { return status; }
+  if (!attributes.isManaged) { return cudaSuccess; }
+#endif
   if (detail::debug()) {
     std::cerr << "Prefetching " << size << " bytes at location " << ptr << std::endl;
   }

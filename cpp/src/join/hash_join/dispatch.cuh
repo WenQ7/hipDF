@@ -73,7 +73,31 @@ class primitive_pair_equal {
   cudf::detail::row::primitive::row_equality_comparator _check_row_equality;
 };
 
-template <typename Fn>
+template <join_kind Join>
+std::shared_ptr<row::equality::preprocessed_table> preprocess_probe_keys(
+  table_view const& right, table_view const& left, rmm::cuda_stream_view stream)
+{
+  if constexpr (Join == join_kind::INNER_JOIN) {
+    if (is_single_word_join_key(right) && left.num_columns() == 1 &&
+        !left.column(0).nullable() && left.column(0).type() == right.column(0).type()) {
+      return {};
+    }
+  }
+  return row::equality::preprocessed_table::create(left, stream);
+}
+
+struct single_word_equal {
+  __device__ bool operator()(cuco::pair<hash_value_type, size_type> const& lhs,
+                             cuco::pair<hash_value_type, size_type> const& rhs) const
+  {
+    // For exactly one 32-bit word, Murmur3's rotations, odd multipliers, additions
+    // and xor-shifts are all invertible. The hash uniquely identifies the key.
+    // UINT32_MAX is a valid hash; an empty slot also has a sentinel row index.
+    return lhs.first == rhs.first && rhs.second != JoinNoMatch && lhs.second != JoinNoMatch;
+  }
+};
+
+template <bool AllowWordProbe = false, typename Fn>
 decltype(auto) dispatch_join_comparator(
   table_view const& right_table,
   table_view const& left_table,
@@ -83,6 +107,15 @@ decltype(auto) dispatch_join_comparator(
   null_equality compare_nulls,
   Fn&& fn)
 {
+  if constexpr (AllowWordProbe) {
+    if (!preprocessed_left) {
+      static_assert(std::is_same_v<hashing::detail::default_hash<uint32_t>,
+                                   hashing::detail::MurmurHash3_x86_32<uint32_t>>);
+      return std::forward<Fn>(fn)(single_word_equal{},
+                                  single_word_hasher{left_table.column(0).data<uint32_t>()});
+    }
+  }
+
   auto const left_nulls = cudf::nullate::DYNAMIC{has_nulls};
 
   if (cudf::detail::is_primitive_row_op_compatible(right_table)) {

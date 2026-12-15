@@ -29,7 +29,6 @@
 #include <cudf/detail/iterator.cuh>
 #include <cudf/detail/null_mask.hpp>
 #include <cudf/detail/nvtx/ranges.hpp>
-#include <cudf/fixed_point/conv.hpp>
 #include <cudf/strings/convert/convert_fixed_point.hpp>
 #include <cudf/strings/detail/convert/fixed_point.cuh>
 #include <cudf/strings/detail/convert/fixed_point_to_string.cuh>
@@ -114,35 +113,28 @@ struct string_to_decimal_check_fn {
     using UnsignedDecimalType = cuda::std::make_unsigned_t<DecimalType>;
     auto [value, exp_offset]  = parse_integer<UnsignedDecimalType>(iter, iter_end);
 
-    // only exponent notation is expected here
-    if ((iter < iter_end) && (*iter != 'e' && *iter != 'E')) { return false; }
-    ++iter;
-
-    int32_t exp_ten = 0;  // check exponent overflow
-    if (iter < iter_end) {
-      auto exp_result = parse_exponent<true>(iter, iter_end);
-      if (!exp_result) { return false; }
-      exp_ten = exp_result.value();
+    int32_t exp_ten = 0;
+    if (iter != iter_end) {
+      if (*iter != 'e' && *iter != 'E') { return false; }
+      ++iter;
+      if (iter == iter_end || ((*iter == '+' || *iter == '-') && iter + 1 == iter_end)) {
+        return false;
+      }
+      auto const parsed = parse_exponent<true>(iter, iter_end);
+      if (!parsed) { return false; }
+      exp_ten = *parsed;
     }
-    exp_ten += exp_offset;
 
-    // finally, check for overflow based on the exp_ten and scale values
-    if (exp_ten < scale) return true;
-    auto const exponent = static_cast<int64_t>(exp_ten) - scale;
-#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
-    if constexpr (cuda::std::is_same_v<DecimalType, __int128_t>) {
-      if (exponent > cuda::std::numeric_limits<DecimalType>::digits10) return value == 0;
-      auto const divisor = numeric::detail::convert_floating_to_integral<DecimalType>(
-        exp10(static_cast<double>(exponent)), numeric::scale_type{0});
-      return value <= static_cast<UnsignedDecimalType>(
-                        cuda::std::numeric_limits<DecimalType>::max() / divisor);
-    } else
-#endif
-    {
-      return value <= static_cast<UnsignedDecimalType>(
-                      cuda::std::numeric_limits<DecimalType>::max() /
-                      static_cast<DecimalType>(exp10(static_cast<double>(exponent))));
-    }
+    // Negative values have one additional representable magnitude. Stay in
+    // unsigned integer arithmetic, including at the signed minimum.
+    auto const exponent = static_cast<int64_t>(exp_ten) + exp_offset - scale;
+    if (exponent < 0 || value == 0) { return true; }
+    if (exponent > cuda::std::numeric_limits<DecimalType>::digits10) { return false; }
+    auto const limit = static_cast<UnsignedDecimalType>(
+                         cuda::std::numeric_limits<DecimalType>::max()) +
+                       static_cast<UnsignedDecimalType>(d_str.data()[0] == '-');
+    auto const divisor = numeric::detail::exp10<UnsignedDecimalType>(static_cast<int32_t>(exponent));
+    return value <= limit / divisor;
   }
 };
 

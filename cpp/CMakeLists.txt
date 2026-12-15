@@ -24,7 +24,7 @@
 # OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 # =============================================================================
 
-cmake_minimum_required(VERSION 3.30.4 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.29...3.30.4 FATAL_ERROR)
 
 # NOTE(HIP/AMD): make *.cu files HIP lang files
 set(CMAKE_USER_MAKE_RULES_OVERRIDE "${CMAKE_CURRENT_LIST_DIR}/../overrides.cmake")
@@ -52,7 +52,8 @@ project(
 
 # NOTE(HIP/AMD): required for rocThrust
 if(NOT (CMAKE_CXX_COMPILER MATCHES ".*hipcc$" OR CMAKE_CXX_COMPILER MATCHES ".*clang\\+\\+")
-   OR NOT (CMAKE_C_COMPILER MATCHES ".*hipcc$" OR CMAKE_C_COMPILER MATCHES ".*clang\\+\\+")
+   OR NOT (CMAKE_C_COMPILER MATCHES ".*hipcc$" OR CMAKE_C_COMPILER MATCHES ".*clang\\+\\+"
+           OR CMAKE_C_COMPILER MATCHES "/aillvm/bin/clang$")
 )
   message(
     FATAL_ERROR "On ROCm platform 'hipcc' or HIP-aware clang must be used as C/C++ compilers."
@@ -191,6 +192,8 @@ option(
 )
 handle_unsupported_cmake_option("CUDF_KVIKIO_REMOTE_IO" TRUE)
 
+include(cmake/Modules/ConfigureHCU.cmake)
+
 list(
   APPEND
   WS_64_ARCHS
@@ -325,12 +328,6 @@ set(CUDF_CXX_FLAGS "")
 set(CUDF_GPU_FLAGS "")
 set(CUDF_CXX_DEFINITIONS "")
 set(CUDF_GPU_DEFINITIONS "HIP_ENABLE_WARP_SYNC_BUILTINS")
-
-# NOTE(HIP/AMD): Add mcmodel flags to avoid "relocation R_X86_64_PC32 out of range" errors with
-# large code
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mcmodel=large")
-set(CMAKE_C_FLAGS "${CMAKE_CXX_FLAGS} -mcmodel=large")
-set(CMAKE_HIP_FLAGS "${CMAKE_HIP_FLAGS} -mcmodel=large")
 
 # For now, disable CMake's automatic module scanning for C++ files. There is an sccache bug in the
 # version RAPIDS uses in CI that causes it to handle the resulting -M* flags incorrectly with
@@ -1798,6 +1795,13 @@ target_link_libraries(
           ${_cudf_kvikio_link} ${CUDF_nanoarrow_TARGET} zstd
 )
 
+# The DTK 26.10 image ships libstdc++ 11, which has no <format>.
+# Limit the fallback include directory to the host JIT sources.
+if(TARGET fmt::fmt-header-only)
+  set_property(SOURCE src/jit/parser.cpp src/jit/row_ir.cpp APPEND PROPERTY
+               INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:fmt::fmt-header-only,INTERFACE_INCLUDE_DIRECTORIES>")
+endif()
+
 # When building a shared libcudf with static deps, we absorb them via whole-archive linking so that
 # their symbols are available to downstream users linking to libcudf.so without needing to link
 # against them directly. In this scenario, its public transitive dependencies must be promoted into
@@ -1805,7 +1809,7 @@ target_link_libraries(
 # (find_dependency calls, global targets) is merged into cudf-exports.
 set(_absorbed_deps rmm rapids_logger)
 foreach(_dep IN LISTS _absorbed_deps)
-  set(_${_dep}_link ${_dep}::${_dep})
+  set(_${_dep}_link_args PUBLIC ${_dep}::${_dep})
 endforeach()
 if(BUILD_SHARED_LIBS)
   # When rmm is a static library being absorbed via whole-archive, strip nvtx3 from its public
@@ -1828,9 +1832,11 @@ if(BUILD_SHARED_LIBS)
       continue()
     endif()
 
-    # Wrap with WHOLE_ARCHIVE + BUILD_INTERFACE so the static lib is absorbed into libcudf.so and
-    # hidden from the installed interface.
-    set(_${_dep}_link $<BUILD_INTERFACE:$<LINK_LIBRARY:WHOLE_ARCHIVE,${_dep}::${_dep}>>)
+    # Only libcudf absorbs the entire archive. Build-tree consumers need the dependency's
+    # headers and ordinary link interface, including when building Python extension modules.
+    set(_${_dep}_link_args
+        PRIVATE $<BUILD_INTERFACE:$<LINK_LIBRARY:WHOLE_ARCHIVE,${_dep}::${_dep}>>
+        INTERFACE $<BUILD_INTERFACE:${_dep}::${_dep}>)
 
     # Promote the absorbed library's public transitive deps into cudf's public interface. Filter out
     # deps that are themselves absorbed — they are already linked via whole-archive. Also filter
@@ -1872,7 +1878,15 @@ if(BUILD_SHARED_LIBS)
     endforeach()
   endforeach()
 endif()
-target_link_libraries(cudf PUBLIC ${_rapids_logger_link} ${_rmm_link})
+# rmm also links rapids_logger. CMake 3.29 requires a consistent link
+# feature for both edges and the dependent first to emit the archive once.
+if(CMAKE_VERSION VERSION_LESS 3.30 AND BUILD_SHARED_LIBS)
+  get_target_property(_logger_type rapids_logger::rapids_logger TYPE)
+  if(_logger_type STREQUAL "STATIC_LIBRARY")
+    set_property(TARGET cudf APPEND PROPERTY LINK_LIBRARY_OVERRIDE "WHOLE_ARCHIVE,rapids_logger")
+  endif()
+endif()
+target_link_libraries(cudf ${_rmm_link_args} ${_rapids_logger_link_args})
 
 # Add Conda library, and include paths if specified
 if(TARGET conda_env)
@@ -1902,13 +1916,63 @@ INSERT AFTER .bss;
 )
 target_link_options(cudf PRIVATE "$<HOST_LINK:LINKER:SHELL:-T ${CUDF_BINARY_DIR}/fatbin.ld>")
 
-if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx938")
-  target_compile_definitions(cudf PUBLIC CUDF_NO_128BIT_ATOMIC_RMW)
-  if(CUDF_ENABLE_FAILING_OPTIMIZATION_WORKAROUNDS)
-    # Keep DTK Clang 17 from spending unbounded time optimizing this kernel.
-    set_property(SOURCE src/groupby/streaming_groupby/insert_subsequent.cu APPEND
-                 PROPERTY COMPILE_OPTIONS -O0)
+if(CUDF_HCU_ARCH)
+  # Keep release optimization while avoiding pathological AICC inlining
+  # in these template-heavy translation units.
+  if(CMAKE_HIP_COMPILER MATCHES "/aillvm/bin/clang")
+    set_property(SOURCE src/sort/sort.cu src/sort/stable_sort.cu
+                        src/groupby/streaming_groupby/insert_subsequent_nested.cu
+                        src/search/contains_table.cu src/search/contains_table_impl_nested.cu
+                        src/stream_compaction/distinct_helpers.cu
+                 APPEND PROPERTY COMPILE_OPTIONS
+                 -mllvm -amdgpu-early-inline-all=false -fno-inline-functions)
   endif()
+  target_compile_definitions(cudf PUBLIC CUDF_NO_128BIT_ATOMIC_RMW)
+  set_property(SOURCE src/groupby/hash/groupby.cu
+                      src/groupby/hash/compute_single_pass_aggs.cu
+                      src/groupby/hash/compute_single_pass_aggs_null.cu
+               APPEND PROPERTY COMPILE_DEFINITIONS CUDF_ENABLE_GROUPBY_SUM_FAST_PATHS)
+endif()
+
+if(CUDF_HCU_ARCH STREQUAL "gfx936")
+  set_property(SOURCE src/groupby/hash/compute_single_pass_aggs_null.cu
+               APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX936_NESTED_GROUPBY_GLOBAL_MEMORY)
+  set_property(SOURCE src/search/contains_table.cu
+                      src/search/contains_table_impl.cu
+                      src/search/contains_table_impl_nested.cu
+                      src/search/contains_table_impl_primitive.cu
+               APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX936_SCALAR_NESTED_CONTAINS)
+  set_source_files_properties(src/reductions/gfx936_sum.cu PROPERTIES LANGUAGE HIP)
+  target_sources(cudf PRIVATE src/reductions/gfx936_sum.cu)
+  set_property(SOURCE src/reductions/sum.cu
+               APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX936_EXTERN_SUM)
+
+  # Split the row-reduction instantiations to bound DTK compile time at -O2.
+  set(gfx936_distinct_sources
+      src/stream_compaction/gfx936_distinct_nested_nan_equal.cu
+      src/stream_compaction/gfx936_distinct_flat_nan_unequal.cu
+      src/stream_compaction/gfx936_distinct_nested_nan_unequal.cu
+  )
+  set_source_files_properties(${gfx936_distinct_sources} PROPERTIES LANGUAGE HIP)
+  target_sources(cudf PRIVATE ${gfx936_distinct_sources})
+  set_property(SOURCE src/stream_compaction/distinct_helpers.cu
+               APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX936_SPLIT_DISTINCT)
+  set_property(SOURCE src/stream_compaction/distinct_helpers.cu ${gfx936_distinct_sources}
+               APPEND PROPERTY COMPILE_OPTIONS -O2)
+endif()
+
+if(CUDF_HCU_ARCH STREQUAL "gfx938")
+  set_property(SOURCE src/stream_compaction/apply_boolean_mask.cu
+               APPEND PROPERTY COMPILE_DEFINITIONS CUDF_GFX938_FILTER)
+  set_source_files_properties(src/sort/tuple_order.cu PROPERTIES LANGUAGE HIP)
+  target_sources(cudf PRIVATE src/sort/tuple_order.cu)
+  set_property(SOURCE src/sort/sort.cu src/sort/stable_sort.cu APPEND PROPERTY
+               COMPILE_DEFINITIONS CUDF_GFX938_TUPLE_SORT)
+  set_property(SOURCE src/join/sort_merge_join.cu APPEND PROPERTY
+               COMPILE_DEFINITIONS CUDF_GFX938_JOIN_RUNS)
+  # Select OneSweep earlier for large INT32 sorted-order indices on BW1101.
+  set_property(SOURCE src/sort/sorted_order_radix.cu APPEND PROPERTY
+               COMPILE_DEFINITIONS CUDF_INT32_RADIX_MERGE_LIMIT=524288)
 endif()
 add_library(cudf::cudf ALIAS cudf)
 
@@ -2274,12 +2338,9 @@ set(CPACK_PACKAGING_INSTALL_PREFIX
 )
 include(CPack)
 
-option(CUDF_DTK_LOW_OPT_SORT "Use bounded optimization for DTK gfx938 sort kernels" OFF)
-if(CUDF_DTK_LOW_OPT_SORT AND CMAKE_HIP_ARCHITECTURES STREQUAL "gfx938")
-  set_property(SOURCE src/sort/is_sorted.cu src/sort/sort.cu src/sort/stable_sort.cu APPEND PROPERTY COMPILE_OPTIONS -O0)
-endif()
-
-set(CUDF_DTK_LINK_WRAPPER "" CACHE FILEPATH "Optional host linker launcher for the DTK build")
-if(CUDF_DTK_LINK_WRAPPER)
-  set_property(TARGET cudf PROPERTY RULE_LAUNCH_LINK "/bin/bash ${CUDF_DTK_LINK_WRAPPER}")
+if(CUDF_HCU_ARCH)
+  # DTK's unoptimized table-membership kernels can miss matches or fault on nested rows.
+  set_property(SOURCE src/search/contains_table.cu
+                      src/search/contains_table_impl_nested.cu
+               APPEND PROPERTY COMPILE_OPTIONS -O2)
 endif()

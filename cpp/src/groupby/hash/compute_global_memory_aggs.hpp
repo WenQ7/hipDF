@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -27,5 +28,6 @@ std::pair<std::unique_ptr<table>, rmm::device_uvector<size_type>> compute_global
   device_span<aggregation::Kind const> d_agg_kinds,
   std::span<int8_t const> is_agg_intermediate,
   rmm::cuda_stream_view stream,
-  rmm::device_async_resource_ref mr);
+  rmm::device_async_resource_ref mr,
+  std::optional<rmm::device_async_resource_ref> async_scratch);
 }  // namespace cudf::groupby::detail::hash

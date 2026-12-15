@@ -48,6 +48,8 @@
 #include <cuda/std/utility>
 #include <thrust/for_each.h>
 
+#include <limits>
+
 namespace cudf {
 namespace strings {
 namespace detail {
@@ -70,11 +72,12 @@ struct join_base_fn {
   column_device_view const d_strings;
   string_view d_separator;
   string_scalar_device_view d_narep;
+  bool terminate_last_row;
 
   __device__ cuda::std::pair<string_view, string_view> process_string(size_type idx) const
   {
     string_view d_str{};
-    string_view d_sep = (idx + 1 < d_strings.size()) ? d_separator : d_str;
+    string_view d_sep = (terminate_last_row || idx + 1 < d_strings.size()) ? d_separator : d_str;
     if (d_strings.is_null(idx)) {
       if (d_narep.is_valid()) {
         d_str = d_narep.value();
@@ -99,12 +102,7 @@ struct join_fn : public join_base_fn {
   char* d_chars{};
   cudf::detail::input_offsetalator d_offsets;
 
-  join_fn(column_device_view const d_strings,
-          string_view d_separator,
-          string_scalar_device_view d_narep)
-    : join_base_fn{d_strings, d_separator, d_narep}
-  {
-  }
+  explicit join_fn(join_base_fn base) : join_base_fn{base} {}
 
   __device__ void operator()(size_type idx) const
   {
@@ -123,12 +121,7 @@ struct join_fn : public join_base_fn {
 };
 
 struct join_gather_fn : public join_base_fn {
-  join_gather_fn(column_device_view const d_strings,
-                 string_view d_separator,
-                 string_scalar_device_view d_narep)
-    : join_base_fn{d_strings, d_separator, d_narep}
-  {
-  }
+  explicit join_gather_fn(join_base_fn base) : join_base_fn{base} {}
 
   __host__ __device__ string_index_pair operator()(size_type idx) const
   {
@@ -140,13 +133,14 @@ struct join_gather_fn : public join_base_fn {
 };
 }  // namespace
 
-std::unique_ptr<column> join_strings(strings_column_view const& input,
-                                     string_scalar const& separator,
-                                     string_scalar const& narep,
-                                     rmm::cuda_stream_view stream,
-                                     rmm::device_async_resource_ref mr)
+rmm::device_buffer join_strings_bytes(strings_column_view const& input,
+                                      string_scalar const& separator,
+                                      string_scalar const& narep,
+                                      bool terminate_last_row,
+                                      rmm::cuda_stream_view stream,
+                                      rmm::device_async_resource_ref mr)
 {
-  if (input.is_empty()) { return make_empty_column(type_id::STRING); }
+  if (input.is_empty()) { return rmm::device_buffer{0, stream, mr}; }
 
   CUDF_EXPECTS(separator.is_valid(stream), "Parameter separator must be a valid string_scalar");
 
@@ -154,23 +148,27 @@ std::unique_ptr<column> join_strings(strings_column_view const& input,
   auto d_narep = get_scalar_device_view(const_cast<string_scalar&>(narep));
 
   auto d_strings = column_device_view::create(input.parent(), stream);
+  auto const join = join_base_fn{*d_strings, d_separator, d_narep, terminate_last_row};
+  // The gather path interleaves each row with a separator in a single column.
+  if (input.size() > std::numeric_limits<size_type>::max() / 2 ||
+      (input.size() == input.null_count()) ||
+      ((input.chars_size(stream) / (input.size() - input.null_count())) <=
+       AVG_CHAR_BYTES_THRESHOLD)) {
+    return std::get<1>(make_strings_children(join_fn{join}, input.size(), stream, mr)).release();
+  }
+  auto indices = cudf::detail::make_counting_transform_iterator(0, join_gather_fn{join});
+  auto joined_col = make_strings_column(indices, indices + (input.size() * 2), stream, mr);
+  return std::move(*joined_col->release().data);
+}
 
-  auto chars = [&] {
-    // build the strings column and commandeer the chars column
-    if ((input.size() == input.null_count()) ||
-        ((input.chars_size(stream) / (input.size() - input.null_count())) <=
-         AVG_CHAR_BYTES_THRESHOLD)) {
-      return std::get<1>(make_strings_children(
-                           join_fn{*d_strings, d_separator, d_narep}, input.size(), stream, mr))
-        .release();
-    }
-    // dynamically feeds index pairs to build the output
-    auto indices = cudf::detail::make_counting_transform_iterator(
-      0, join_gather_fn{*d_strings, d_separator, d_narep});
-    auto joined_col = make_strings_column(indices, indices + (input.size() * 2), stream, mr);
-    auto chars_data = joined_col->release().data;
-    return std::move(*chars_data);
-  }();
+std::unique_ptr<column> join_strings(strings_column_view const& input,
+                                     string_scalar const& separator,
+                                     string_scalar const& narep,
+                                     rmm::cuda_stream_view stream,
+                                     rmm::device_async_resource_ref mr)
+{
+  if (input.is_empty()) { return make_empty_column(type_id::STRING); }
+  auto chars = join_strings_bytes(input, separator, narep, false, stream, mr);
 
   // API returns a single output row which cannot exceed row limit(max of size_type).
   CUDF_EXPECTS(chars.size() < static_cast<std::size_t>(std::numeric_limits<size_type>::max()),

@@ -30,6 +30,7 @@
 #include <cudf/detail/iterator.cuh>
 #include <cudf/detail/null_mask.hpp>
 #include <cudf/detail/nvtx/ranges.hpp>
+#include <cudf/detail/offsets_iterator_factory.cuh>
 #include <cudf/detail/utilities/cuda.cuh>
 #include <cudf/detail/utilities/grid_1d.cuh>
 #include <cudf/scalar/scalar_factories.hpp>
@@ -37,6 +38,7 @@
 #include <cudf/strings/find.hpp>
 #include <cudf/strings/string_view.cuh>
 #include <cudf/strings/strings_column_view.hpp>
+#include <cudf/utilities/bit.hpp>
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
@@ -53,12 +55,15 @@
 #endif
 #include <cuda/atomic>
 #include <cuda/iterator>
+#include <cuda/std/cstring>
 #include <cuda/std/limits>
 #include <cuda/std/utility>
 #include <thrust/binary_search.h>
 #include <thrust/fill.h>
 #include <thrust/for_each.h>
 #include <thrust/transform.h>
+
+#include <cstdint>
 
 namespace cudf {
 namespace strings {
@@ -468,29 +473,74 @@ std::unique_ptr<column> contains_fn(strings_column_view const& strings,
     return results;
   }
 
-  auto d_target       = string_view(target.data(), target.size());
-  auto strings_column = column_device_view::create(strings.parent(), stream);
-  auto d_strings      = *strings_column;
-  // create output column
-  auto results      = make_numeric_column(data_type{type_id::BOOL8},
+  auto results = make_numeric_column(data_type{type_id::BOOL8},
                                      strings_count,
                                      cudf::detail::copy_bitmask(strings.parent(), stream, mr),
                                      strings.null_count(),
                                      stream,
                                      mr);
-  auto results_view = results->mutable_view();
-  auto d_results    = results_view.data<bool>();
-  // set the bool values by evaluating the passed function
+  if (strings_count == strings.null_count()) { return results; }
+
+  // Pass offsets and chars directly, avoiding a device copy of the column's child view.
+  // The copied output mask already accounts for the input slice.
+  auto const d_offsets =
+    cudf::detail::offsetalator_factory::make_input_iterator(strings.offsets(), strings.offset());
+  auto const d_chars  = strings.chars_begin(stream);
+  auto const d_target = string_view(target.data(), target.size());
+  auto results_view   = results->mutable_view();
+  auto const mask     = results_view.null_mask();
   thrust::transform(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
                     cuda::counting_iterator<size_type>{0},
                     cuda::counting_iterator<size_type>{strings_count},
-                    d_results,
-                    [d_strings, pfn, d_target] __device__(size_type idx) {
-                      return !d_strings.is_null(idx) &&
-                             bool{pfn(d_strings.element<string_view>(idx), d_target)};
+                    results_view.data<bool>(),
+                    [d_chars, d_offsets, mask, pfn, d_target] __device__(size_type idx) {
+                      if (!bit_value_or(mask, idx, true)) { return false; }
+                      auto const begin = d_offsets[idx];
+                      auto const size  = static_cast<size_type>(d_offsets[idx + 1] - begin);
+                      return pfn(string_view{d_chars + begin, size}, d_target);
                     });
   results->set_null_count(strings.null_count());
   return results;
+}
+
+template <size_type Width>
+std::unique_ptr<column> contains_short_target(strings_column_view const& strings,
+                                               string_scalar const& target,
+                                               rmm::cuda_stream_view stream,
+                                               rmm::device_async_resource_ref mr)
+{
+  auto const matches = [] __device__(string_view text, string_view needle) {
+    static_assert(Width > 0 && Width <= sizeof(uint32_t));
+    uint32_t pattern = 0;
+    cuda::std::memcpy(&pattern, needle.data(), Width);
+    constexpr size_type word_size = sizeof(uint64_t);
+    auto const length             = text.size_bytes();
+    if (length < word_size) {
+      for (size_type i = 0; i <= length - Width; ++i) {
+        uint32_t value = 0;
+        cuda::std::memcpy(&value, text.data() + i, Width);
+        if (value == pattern) { return true; }
+      }
+      return false;
+    }
+
+    // On little-endian GPUs each shift brings the next candidate into the low bytes.
+    // Overlap words by Width - 1 bytes and keep the final load entirely within the row.
+    constexpr size_type step = word_size - Width + 1;
+    constexpr uint32_t mask  = (uint64_t{1} << (8 * Width)) - 1;
+    auto const last          = length - word_size;
+    for (size_type i = 0;; i += step) {
+      uint64_t word;
+      cuda::std::memcpy(&word, text.data() + (i < last ? i : last), sizeof(word));
+      auto found = false;
+#pragma unroll
+      for (size_type j = 0; j < step; ++j) {
+        found |= ((word >> (8 * j)) & mask) == pattern;
+      }
+      if (found || i >= last) { return found; }
+    }
+  };
+  return contains_fn(strings, target, matches, stream, mr);
 }
 
 /**
@@ -564,6 +614,14 @@ std::unique_ptr<column> contains(strings_column_view const& input,
       ((input.chars_size(stream) / (input.size() - input.null_count())) >
        AVG_CHAR_BYTES_THRESHOLD)) {
     return contains_warp_parallel(input, target, stream, mr);
+  }
+
+  switch (target.size()) {
+    case 1: return contains_short_target<1>(input, target, stream, mr);
+    case 2: return contains_short_target<2>(input, target, stream, mr);
+    case 3: return contains_short_target<3>(input, target, stream, mr);
+    case 4: return contains_short_target<4>(input, target, stream, mr);
+    default: break;
   }
 
   // benchmark measurements showed this to be faster for smaller strings

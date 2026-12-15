@@ -50,10 +50,18 @@ std::unique_ptr<scalar> simple_reduction(column_view const& col,
                                          rmm::cuda_stream_view stream,
                                          rmm::device_async_resource_ref mr)
 {
-  // reduction by iterator
-  auto dcol      = cudf::column_device_view::create(col, stream);
   auto simple_op = Op{};
+  if constexpr (std::is_arithmetic_v<ElementType>) {
+    if (!col.is_empty() && !col.has_nulls() && !init) {
+      // A contiguous arithmetic column can be read directly, including at a slice offset.
+      auto transform = simple_op.template get_element_transformer<ResultType>();
+      auto it        = thrust::make_transform_iterator(col.begin<ElementType>(), transform);
+      return cudf::reduction::detail::reduce(
+        it, col.size(), simple_op, std::optional<ResultType>{}, stream, mr);
+    }
+  }
 
+  auto dcol = cudf::column_device_view::create(col, stream);
   // Cast initial value
   std::optional<ResultType> const initial_value = [&] {
     if (init.has_value() && init.value().get().is_valid(stream)) {

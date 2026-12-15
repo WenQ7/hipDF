@@ -78,10 +78,20 @@ def _is_concurrent_managed_access_supported() -> bool:
     # Ensure CUDA is initialized before checking cudaDevAttrConcurrentManagedAccess
     runtime.cudaFree(0)
 
-    device_id = 0
+    device_id = gpu.getDevice()
     err, supports_managed_access = runtime.cudaDeviceGetAttribute(
         runtime.cudaDeviceAttr.cudaDevAttrConcurrentManagedAccess, device_id
     )
+    if err == runtime.cudaError_t.cudaErrorInvalidValue:
+        try:
+            from cupy.cuda import runtime as cupy_runtime
+        except ImportError:
+            pass
+        else:
+            if cupy_runtime.is_hip:
+                runtime.cudaGetLastError()
+                properties = cupy_runtime.getDeviceProperties(device_id)
+                return bool(properties["concurrentManagedAccess"])
     if err != runtime.cudaError_t.cudaSuccess:
         raise RuntimeError(
             f"Failed to check cudaDevAttrConcurrentManagedAccess with error {err}"
@@ -120,17 +130,13 @@ def default_memory_resource(
         if memory_resource_config is not None:
             mr = memory_resource_config.create_memory_resource()
         elif cuda_managed_memory and _is_concurrent_managed_access_supported():
-            # Allocating 80% of the available memory for the pool.
-            # Leaving a 20% headroom to avoid OOM errors.
-            free_memory, _ = rmm.mr.available_device_memory()
-            free_memory = int(round(float(free_memory) * 0.80 / 256) * 256)
-            pylibcudf.prefetch.enable()
             mr = rmm.mr.PrefetchResourceAdaptor(
                 rmm.mr.PoolMemoryResource(
                     rmm.mr.ManagedMemoryResource(),
-                    initial_pool_size=free_memory,
+                    initial_pool_size=0,
                 )
             )
+            pylibcudf.prefetch.enable()
         else:
             mr = rmm.mr.CudaAsyncMemoryResource()
     except RuntimeError as e:  # pragma: no cover

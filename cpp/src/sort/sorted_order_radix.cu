@@ -39,6 +39,10 @@
 
 #ifdef __HIP_PLATFORM_AMD__
 #include <hipcub/device/device_radix_sort.hpp>
+#include <cudf/detail/utilities/integer_utils.hpp>
+#include <rmm/aligned.hpp>
+#include <rocprim/device/device_radix_sort.hpp>
+#include <rocprim/iterator/counting_iterator.hpp>
 #include <rocprim/rocprim_version.hpp>
 #include <rocprim/types/tuple.hpp>
 #else
@@ -48,6 +52,8 @@
 #include <thrust/iterator/zip_iterator.h>
 #include <thrust/sequence.h>
 #include <thrust/transform.h>
+
+#include <type_traits>
 
 namespace cudf {
 namespace detail {
@@ -91,6 +97,45 @@ struct float_to_pair_and_seq {
   }
 };
 
+#ifdef __HIP_PLATFORM_AMD__
+#ifdef CUDF_INT32_RADIX_MERGE_LIMIT
+template <unsigned int ItemsPerThread>
+using gfx938_int32_order_config = rocprim::radix_sort_config<
+  rocprim::default_config,
+  rocprim::default_config,
+  rocprim::radix_sort_onesweep_config<rocprim::kernel_config<256, 16>,
+                                       rocprim::kernel_config<512, ItemsPerThread>,
+                                       8,
+                                       rocprim::block_radix_rank_algorithm::match>,
+  CUDF_INT32_RADIX_MERGE_LIMIT>;
+#endif
+
+template <typename Config = rocprim::default_config, typename T>
+void sort_with_row_indices(T const* keys,
+                           size_type* indices,
+                           size_type n,
+                           bool ascending,
+                           rmm::cuda_stream_view stream)
+{
+  auto const rows = rocprim::counting_iterator<size_type>{0};
+  auto const end_bit = sizeof(T) * 8;
+  auto const sort_pairs = [&](void* storage, std::size_t& bytes, T* sorted_keys) {
+    return ascending ? rocprim::radix_sort_pairs<Config>(
+                         storage, bytes, keys, sorted_keys, rows, indices, n, 0, end_bit, stream.value())
+                     : rocprim::radix_sort_pairs_desc<Config>(
+                         storage, bytes, keys, sorted_keys, rows, indices, n, 0, end_bit, stream.value());
+  };
+  std::size_t bytes = 0;
+  CUDF_CUDA_TRY(sort_pairs(nullptr, bytes, nullptr));
+  // The temporary keys and radix scratch have the same lifetime on this stream.
+  auto const key_bytes = static_cast<std::size_t>(n) * sizeof(T);
+  auto const offset    = cudf::util::round_up_safe(key_bytes, rmm::CUDA_ALLOCATION_ALIGNMENT);
+  auto workspace       = rmm::device_buffer(offset + bytes, stream);
+  auto* scratch        = static_cast<char*>(workspace.data()) + offset;
+  CUDF_CUDA_TRY(sort_pairs(scratch, bytes, static_cast<T*>(workspace.data())));
+}
+#endif
+
 /**
  * @brief Sorts fixed-width columns using faster thrust sort
  *
@@ -105,7 +150,30 @@ struct sorted_order_radix_fn {
   template <typename T>
   void radix_sort()
   {
-    auto d_in   = input.begin<T>();
+    auto d_in = input.begin<T>();
+#ifdef __HIP_PLATFORM_AMD__
+    auto const n = input.size();
+    auto dv_out = indices.begin<size_type>();
+#ifdef CUDF_INT32_RADIX_MERGE_LIMIT
+    if constexpr (std::is_same_v<T, int32_t>) {
+      if (n > CUDF_INT32_RADIX_MERGE_LIMIT) {
+        constexpr size_type small_onesweep_limit = 1 << 20;
+        constexpr size_type large_onesweep_threshold = 1 << 22;
+        if (n <= small_onesweep_limit) {
+          sort_with_row_indices<gfx938_int32_order_config<8>>(d_in, dv_out, n, ascending, stream);
+        } else if (n >= large_onesweep_threshold) {
+          sort_with_row_indices<gfx938_int32_order_config<16>>(
+            d_in, dv_out, n, ascending, stream);
+        } else {
+          sort_with_row_indices<gfx938_int32_order_config<12>>(
+            d_in, dv_out, n, ascending, stream);
+        }
+        return;
+      }
+    }
+#endif
+    sort_with_row_indices(d_in, dv_out, n, ascending, stream);
+#else
     auto output = rmm::device_uvector<T>(input.size(), stream);
     auto d_out  = output.begin();  // not returned
     auto seqs   = rmm::device_uvector<cudf::size_type>(input.size(), stream);
@@ -135,6 +203,7 @@ struct sorted_order_radix_fn {
       CUDF_CUDA_TRY(hipcub::DeviceRadixSort::SortPairsDescending(
         tmp_stg.data(), tmp_bytes, d_in, d_out, dv_in, dv_out, n, 0, end_bit, sv));
     }
+#endif
   }
 
   template <typename T>

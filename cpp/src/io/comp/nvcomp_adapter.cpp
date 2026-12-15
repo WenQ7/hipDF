@@ -889,7 +889,14 @@ void batched_decompress(compression_type compression,
   auto const num_chunks = inputs.size();
 
   // cuDF inflate inputs converted to nvcomp inputs
+#ifdef CUDF_HIPCOMP_LEGACY_22
+  // hipCOMP 2.2 can report success for malformed Snappy copy elements.
+  auto const nvcomp_args = compression == compression_type::SNAPPY
+                             ? create_validated_snappy_args(inputs, outputs, stream)
+                             : create_batched_nvcomp_args(inputs, outputs, stream);
+#else
   auto const nvcomp_args = create_batched_nvcomp_args(inputs, outputs, stream);
+#endif
   rmm::device_uvector<size_t> actual_uncompressed_data_sizes(num_chunks, stream);
   rmm::device_uvector<nvcompStatus_t> nvcomp_statuses(num_chunks, stream);
 
@@ -916,6 +923,13 @@ void batched_decompress(compression_type compression,
                                                       stream.value());
   CHECK_NVCOMP_STATUS(nvcomp_status);
 
+#ifdef CUDF_HIPCOMP_LEGACY_22
+  if (compression == compression_type::SNAPPY) {
+    update_snappy_decompression_results(
+      nvcomp_args, nvcomp_statuses, actual_uncompressed_data_sizes, results, stream);
+    return;
+  }
+#endif
   update_compression_results(nvcomp_statuses, actual_uncompressed_data_sizes, results, stream);
 }
 

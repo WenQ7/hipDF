@@ -13,6 +13,7 @@
 #include <cudf/utilities/memory_resource.hpp>
 
 #include <rmm/cuda_stream_view.hpp>
+#include <rmm/device_buffer.hpp>
 
 namespace cudf {
 namespace strings::detail {
@@ -41,6 +42,18 @@ std::unique_ptr<column> join_strings(strings_column_view const& strings,
                                      string_scalar const& narep,
                                      rmm::cuda_stream_view stream,
                                      rmm::device_async_resource_ref mr);
+
+/**
+ * @brief Joins strings directly into a byte buffer, optionally terminating the last row.
+ *
+ * Null rows use `narep`. Rows without a valid replacement contribute no bytes.
+ */
+rmm::device_buffer join_strings_bytes(strings_column_view const& strings,
+                                      string_scalar const& separator,
+                                      string_scalar const& narep,
+                                      bool terminate_last_row,
+                                      rmm::cuda_stream_view stream,
+                                      rmm::device_async_resource_ref mr);
 
 /**
  * @copydoc join_list_elements(table_view const&,string_scalar const&,string_scalar

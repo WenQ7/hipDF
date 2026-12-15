@@ -35,6 +35,11 @@
 
 namespace {
 
+#if defined(__HIP_PLATFORM_AMD__) && !__has_include(<hipcomp/zstd.h>)
+#define CUDF_JNI_NO_ZSTD
+constexpr auto zstd_unavailable = "Batched Zstandard is unavailable in this hipCOMP installation";
+#endif
+
 void check_nvcomp_status(JNIEnv* env, nvcompStatus_t status)
 {
   switch (status) {
@@ -79,10 +84,15 @@ JNIEXPORT jlong JNICALL Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedLZ4CompressG
     cudf::jni::auto_set_device(env);
     auto batch_size       = static_cast<std::size_t>(j_batch_size);
     auto max_chunk_size   = static_cast<std::size_t>(j_max_chunk_size);
-    auto total_size       = static_cast<std::size_t>(j_max_total_size);
     std::size_t temp_size = 0;
-    auto status           = nvcompBatchedLZ4CompressGetTempSizeAsync(
+#ifdef CUDF_HIPCOMP_LEGACY_22
+    auto status = nvcompBatchedLZ4CompressGetTempSize(
+      batch_size, max_chunk_size, nvcompBatchedLZ4CompressDefaultOpts, &temp_size);
+#else
+    auto total_size = static_cast<std::size_t>(j_max_total_size);
+    auto status     = nvcompBatchedLZ4CompressGetTempSizeAsync(
       batch_size, max_chunk_size, nvcompBatchedLZ4CompressDefaultOpts, &temp_size, total_size);
+#endif
     check_nvcomp_status(env, status);
     return static_cast<jlong>(temp_size);
   }
@@ -134,7 +144,9 @@ Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedLZ4CompressAsync(JNIEnv* env,
     auto stream               = reinterpret_cast<cudaStream_t>(j_stream);
     // FIXME how to use these statuses ? They are not used either in the corresponding
     // decompressor.
+#ifndef CUDF_HIPCOMP_LEGACY_22
     auto comp_statuses = rmm::device_uvector<nvcompStatus_t>(batch_size, stream);
+#endif
     auto status        = nvcompBatchedLZ4CompressAsync(in_ptrs,
                                                 in_sizes,
                                                 chunk_size,
@@ -144,7 +156,9 @@ Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedLZ4CompressAsync(JNIEnv* env,
                                                 out_ptrs,
                                                 compressed_out_sizes,
                                                 nvcompBatchedLZ4CompressDefaultOpts,
+#ifndef CUDF_HIPCOMP_LEGACY_22
                                                 comp_statuses.data(),
+#endif
                                                 stream);
     check_nvcomp_status(env, status);
   }
@@ -159,10 +173,14 @@ JNIEXPORT jlong JNICALL Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedLZ4Decompres
     cudf::jni::auto_set_device(env);
     auto batch_size       = static_cast<std::size_t>(j_batch_size);
     auto chunk_size       = static_cast<std::size_t>(j_chunk_size);
-    auto total_size       = static_cast<std::size_t>(j_max_total_size);
     std::size_t temp_size = 0;
-    auto status           = nvcompBatchedLZ4DecompressGetTempSizeAsync(
+#ifdef CUDF_HIPCOMP_LEGACY_22
+    auto status = nvcompBatchedLZ4DecompressGetTempSize(batch_size, chunk_size, &temp_size);
+#else
+    auto total_size = static_cast<std::size_t>(j_max_total_size);
+    auto status     = nvcompBatchedLZ4DecompressGetTempSizeAsync(
       batch_size, chunk_size, nvcompBatchedLZ4DecompressDefaultOpts, &temp_size, total_size);
+#endif
     check_nvcomp_status(env, status);
     return static_cast<jlong>(temp_size);
   }
@@ -202,7 +220,9 @@ Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedLZ4DecompressAsync(JNIEnv* env,
                                                   temp_ptr,
                                                   temp_size,
                                                   uncompressed_ptrs,
+#ifndef CUDF_HIPCOMP_LEGACY_22
                                                   nvcompBatchedLZ4DecompressDefaultOpts,
+#endif
                                                   uncompressed_statuses.data(),
                                                   stream);
     check_nvcomp_status(env, status);
@@ -240,9 +260,22 @@ Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedLZ4GetDecompressSizeAsync(JNIEnv* en
 }
 
 // methods for zstd
+JNIEXPORT jboolean JNICALL Java_ai_rapids_cudf_nvcomp_NvcompJni_isBatchedZstdAvailable(
+  JNIEnv*, jclass)
+{
+#ifdef CUDF_JNI_NO_ZSTD
+  return JNI_FALSE;
+#else
+  return JNI_TRUE;
+#endif
+}
+
 JNIEXPORT jlong JNICALL Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedZstdCompressGetTempSize(
   JNIEnv* env, jclass, jlong j_batch_size, jlong j_max_chunk_size, jlong j_max_total_size)
 {
+#ifdef CUDF_JNI_NO_ZSTD
+  JNI_THROW_NEW(env, cudf::jni::UNSUPPORTED_EXCEPTION_CLASS, zstd_unavailable, 0);
+#else
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
@@ -256,12 +289,16 @@ JNIEXPORT jlong JNICALL Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedZstdCompress
     return static_cast<jlong>(temp_size);
   }
   JNI_CATCH(env, 0);
+#endif
 }
 
 JNIEXPORT jlong JNICALL
 Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedZstdCompressGetMaxOutputChunkSize(
   JNIEnv* env, jclass, jlong j_max_chunk_size)
 {
+#ifdef CUDF_JNI_NO_ZSTD
+  JNI_THROW_NEW(env, cudf::jni::UNSUPPORTED_EXCEPTION_CLASS, zstd_unavailable, 0);
+#else
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
@@ -273,6 +310,7 @@ Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedZstdCompressGetMaxOutputChunkSize(
     return static_cast<jlong>(max_output_size);
   }
   JNI_CATCH(env, 0);
+#endif
 }
 
 JNIEXPORT void JNICALL
@@ -288,6 +326,9 @@ Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedZstdCompressAsync(JNIEnv* env,
                                                               jlong j_compressed_sizes_out_ptr,
                                                               jlong j_stream)
 {
+#ifdef CUDF_JNI_NO_ZSTD
+  JNI_THROW_NEW(env, cudf::jni::UNSUPPORTED_EXCEPTION_CLASS, zstd_unavailable, );
+#else
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
@@ -317,11 +358,15 @@ Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedZstdCompressAsync(JNIEnv* env,
     check_nvcomp_status(env, status);
   }
   JNI_CATCH(env, );
+#endif
 }
 
 JNIEXPORT jlong JNICALL Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedZstdDecompressGetTempSize(
   JNIEnv* env, jclass, jlong j_batch_size, jlong j_chunk_size, jlong j_max_total_size)
 {
+#ifdef CUDF_JNI_NO_ZSTD
+  JNI_THROW_NEW(env, cudf::jni::UNSUPPORTED_EXCEPTION_CLASS, zstd_unavailable, 0);
+#else
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
@@ -335,6 +380,7 @@ JNIEXPORT jlong JNICALL Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedZstdDecompre
     return static_cast<jlong>(temp_size);
   }
   JNI_CATCH(env, 0);
+#endif
 }
 
 JNIEXPORT void JNICALL
@@ -349,6 +395,9 @@ Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedZstdDecompressAsync(JNIEnv* env,
                                                                 jlong j_out_ptrs,
                                                                 jlong j_stream)
 {
+#ifdef CUDF_JNI_NO_ZSTD
+  JNI_THROW_NEW(env, cudf::jni::UNSUPPORTED_EXCEPTION_CLASS, zstd_unavailable, );
+#else
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
@@ -381,6 +430,7 @@ Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedZstdDecompressAsync(JNIEnv* env,
     }
   }
   JNI_CATCH(env, );
+#endif
 }
 
 JNIEXPORT void JNICALL
@@ -392,6 +442,9 @@ Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedZstdGetDecompressSizeAsync(JNIEnv* e
                                                                        jlong j_batch_size,
                                                                        jlong j_stream)
 {
+#ifdef CUDF_JNI_NO_ZSTD
+  JNI_THROW_NEW(env, cudf::jni::UNSUPPORTED_EXCEPTION_CLASS, zstd_unavailable, );
+#else
   JNI_TRY
   {
     cudf::jni::auto_set_device(env);
@@ -405,6 +458,7 @@ Java_ai_rapids_cudf_nvcomp_NvcompJni_batchedZstdGetDecompressSizeAsync(JNIEnv* e
     check_nvcomp_status(env, status);
   }
   JNI_CATCH(env, );
+#endif
 }
 
 }  // extern "C"

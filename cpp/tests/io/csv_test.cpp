@@ -472,6 +472,26 @@ TEST_F(CsvWriterTest, QuotingDisabled)
   test_quoting_disabled_with_delimiter('\u0001');
 }
 
+TEST_F(CsvWriterTest, EachChunkIncludesItsFinalRowTerminator)
+{
+  cudf::test::fixed_width_column_wrapper<int32_t> values{0, 1, 2, 3, 4, 5, 6, 7, 8};
+  auto const input = table_view{{values}};
+  for (auto const& terminator : {std::string{"\r\n"}, std::string{}}) {
+    std::vector<char> bytes;
+    auto options = cudf::io::csv_writer_options::builder(cudf::io::sink_info{&bytes}, input)
+                     .include_header(false)
+                     .rows_per_chunk(8)
+                     .line_terminator(terminator);
+    cudf::io::write_csv(options.build());
+
+    std::string expected;
+    for (int value = 0; value < input.num_rows(); ++value) {
+      expected += std::to_string(value) + terminator;
+    }
+    EXPECT_EQ(std::string(bytes.begin(), bytes.end()), expected);
+  }
+}
+
 TEST_F(CsvReaderTest, MultiColumn)
 {
   constexpr auto num_rows = 10;

@@ -274,15 +274,42 @@ class set_expr_context(AbstractContextManager[None]):
         self.translator._expr_context = self._prev
 
 
-def _is_dynamic_pred(visitor: Any, expr_ir: Any) -> bool:
-    try:
-        visitor.view_expression(expr_ir.node)
-    except Exception as e:
-        if str(e) == "dynamic_pred":
-            return True
-        raise  # pragma: no cover
-    else:
-        return False
+def _translate_predicate(
+    translator: Translator, predicate: plrs._expr_nodes.PyExprIR | None, schema: Schema
+) -> expr.NamedExpr | None:
+    """Translate a filter, retaining ordinary conjuncts alongside optional Top-K hints."""
+    if predicate is None:
+        return None
+
+    def translate_conjunct(n: int) -> expr.Expr | None:
+        try:
+            node = translator.visitor.view_expression(n)
+        except NotImplementedError as error:
+            # Polars exposes its optional runtime predicate through this sentinel.
+            if str(error) == "dynamic_pred":
+                return None
+            raise
+
+        if isinstance(node, plrs._expr_nodes.BinaryExpr) and node.op in (
+            plrs._expr_nodes.Operator.And,
+            plrs._expr_nodes.Operator.LogicalAnd,
+        ):
+            left = translate_conjunct(node.left)
+            right = translate_conjunct(node.right)
+            if left is None:
+                return right
+            if right is None:
+                return left
+            return expr.BinOp(
+                DataType(translator.visitor.get_dtype(n)),
+                expr.BinOp._MAPPING[node.op],
+                left,
+                right,
+            )
+        return translator.translate_expr(n=n, schema=schema)
+
+    result = translate_conjunct(predicate.node)
+    return None if result is None else expr.NamedExpr(predicate.output_name, result)
 
 
 class set_internal_name_gen(AbstractContextManager[None]):
@@ -382,12 +409,7 @@ def _(node: plrs._ir_nodes.Scan, translator: Translator, schema: Schema) -> ir.I
         n_rows,
         row_index,
         include_file_paths,
-        (
-            None
-            if node.predicate is None
-            or _is_dynamic_pred(translator.visitor, node.predicate)
-            else translate_named_expr(translator, n=node.predicate, schema=schema)
-        ),
+        _translate_predicate(translator, node.predicate, schema),
         parquet_options,
     )
 
@@ -600,9 +622,9 @@ def _(node: plrs._ir_nodes.Slice, translator: Translator, schema: Schema) -> ir.
 def _(node: plrs._ir_nodes.Filter, translator: Translator, schema: Schema) -> ir.IR:
     with set_node(translator.visitor, node.input):
         inp = translator.translate_ir(n=None)
-        if _is_dynamic_pred(translator.visitor, node.predicate):
+        mask = _translate_predicate(translator, node.predicate, inp.schema)
+        if mask is None:
             return inp
-        mask = translate_named_expr(translator, n=node.predicate, schema=inp.schema)
     return ir.Filter(schema, mask, inp)
 
 

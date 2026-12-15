@@ -73,7 +73,7 @@ static void BM_transform(nvbench::state& state)
     [&](cudf::size_type param) { params += ", " + type_name + " c" + std::to_string(param); });
 
   std::string code =
-    "void transform(" + type_name + "* out, " + params + " ) {  *out = " + expression + "; }";
+    "__device__ void transform(" + type_name + "* out, " + params + " ) {  *out = " + expression + "; }";
 
   std::vector<cudf::transform_input> inputs;
 

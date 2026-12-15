@@ -1693,9 +1693,17 @@ class GroupBy(Serializable, Reducible, Scannable):
                 ):
                     rs.shuffle(indices[off : off + size])
             else:
-                keys = cp.random.default_rng(seed=random_state).random(
-                    size=nrows
-                )
+                if cp.cuda.runtime.is_hip:
+                    # Use the host hipRAND API to generate keys on the device.
+                    # CuPy's device generator queries an unsupported DTK attribute.
+                    seed = np.random.SeedSequence(random_state).generate_state(
+                        1, dtype=np.uint64
+                    )[0]
+                    keys = cp.random.RandomState(seed).random_sample(nrows)
+                else:
+                    keys = cp.random.default_rng(seed=random_state).random(
+                        size=nrows
+                    )
                 indices_col = as_column(indices)
                 keys_col = as_column(keys)
                 group_offsets_col = as_column(group_offsets)
@@ -1713,7 +1721,7 @@ class GroupBy(Serializable, Reducible, Scannable):
                         [plc.types.Order.ASCENDING],
                         [plc.types.NullOrder.AFTER],
                     ).columns()[0]
-                    indices = cp.array(plc_column.data())
+                    indices = ColumnBase.from_pylibcudf(plc_column).values
             # Which indices are we going to want?
             want = np.arange(samples_per_group.sum(), dtype=SIZE_TYPE_DTYPE)
             scan = np.empty_like(samples_per_group)

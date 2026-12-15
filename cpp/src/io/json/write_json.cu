@@ -27,6 +27,7 @@
 #include <cudf/strings/detail/combine.hpp>
 #include <cudf/strings/detail/converters.hpp>
 #include <cudf/strings/detail/strings_children.cuh>
+#include <cudf/strings/detail/utilities.cuh>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/structs/structs_column_view.hpp>
 #include <cudf/table/table.hpp>
@@ -50,6 +51,7 @@
 #include <thrust/tabulate.h>
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 namespace cudf::io::json::detail {
 namespace {
@@ -191,6 +193,48 @@ std::unique_ptr<column> make_escaped_json_strings(column_device_view const& d_co
 
 namespace {
 
+// Build a complete object per thread, without materializing separate name, value and
+// separator views for every field. Both passes skip the same fields when omitting nulls.
+struct struct_row_fn {
+  table_device_view const tbl;
+  column_device_view const names;
+  string_view const prefix;
+  string_view const suffix;
+  string_view const separator;
+  string_view const narep;
+  bool const include_nulls;
+  size_type* d_sizes{};
+  char* d_chars{};
+  cudf::detail::input_offsetalator d_offsets;
+
+  __device__ void operator()(size_type row) const
+  {
+    auto out        = d_chars ? d_chars + d_offsets[row] : nullptr;
+    size_type bytes = 0;
+    auto append     = [&](string_view const& str) {
+      if (out) {
+        out = cudf::strings::detail::copy_string(out, str);
+      } else {
+        bytes += str.size_bytes();
+      }
+    };
+
+    append(prefix);
+    bool first = true;
+    for (size_type col = 0; col < tbl.num_columns(); ++col) {
+      auto const& field  = tbl.column(col);
+      auto const is_null = field.is_null(row);
+      if (is_null && !include_nulls) { continue; }
+      if (!first) { append(separator); }
+      first = false;
+      append(names.element<string_view>(col));
+      append(is_null ? narep : field.element<string_view>(row));
+    }
+    append(suffix);
+    if (!d_chars) { d_sizes[row] = bytes; }
+  }
+};
+
 // Struct - scatter string_views of each element in a struct column
 struct struct_scatter_strings_fn {
   table_device_view const tbl;
@@ -293,6 +337,30 @@ std::unique_ptr<column> struct_to_strings(table_view const& strings_columns,
 
   auto tbl_device_view = cudf::table_device_view::create(strings_columns, stream);
   auto d_column_names  = column_device_view::create(column_names, stream);
+
+  // Use the row-wise copy for narrow objects. Keep field-level parallelism for wide
+  // objects and for long values. The sum of the input character buffers, names and
+  // punctuation also bounds the byte count of any single output string.
+  constexpr size_type max_fields = 32;
+  if (num_columns <= max_fields) {
+    auto upper_bound = strings_column_view(column_names).chars_size(stream) +
+                       row_prefix.size_bytes() + row_suffix.size_bytes() +
+                       int64_t{num_columns} * (value_separator.size_bytes() + int64_t{narep.size()});
+    for (auto const& col : strings_columns) {
+      upper_bound += strings_column_view(col).chars_size(stream);
+    }
+    if (upper_bound <= std::numeric_limits<size_type>::max()) {
+      struct_row_fn fn{*tbl_device_view,
+                       *d_column_names,
+                       row_prefix,
+                       row_suffix,
+                       value_separator,
+                       narep.value(stream),
+                       include_nulls};
+      auto [offsets, chars] = cudf::strings::detail::make_strings_children(fn, num_rows, stream, mr);
+      return make_strings_column(num_rows, std::move(offsets), chars.release(), 0, {});
+    }
+  }
 
   // Note for future: chunk it but maximize parallelism, if memory usage is high.
   auto const total_strings = num_strviews_per_row * num_rows;

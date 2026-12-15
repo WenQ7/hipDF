@@ -25,6 +25,13 @@
 
 namespace cudf::detail {
 
+#ifdef CUDF_GFX936_SCALAR_NESTED_CONTAINS
+// The optimized cooperative table lookup can fault on nested rows with DTK on gfx936.
+inline constexpr int nested_contains_group_size = 1;
+#else
+inline constexpr int nested_contains_group_size = 4;
+#endif
+
 using cudf::detail::row::lhs_index_type;
 using cudf::detail::row::rhs_index_type;
 
@@ -212,7 +219,7 @@ void dispatch_nan_comparator(table_view const& haystack,
   // Distinguish probing scheme CG sizes between nested and flat types for better performance
   auto const probing_scheme = [&]() {
     if constexpr (HasNested) {
-      return cuco::linear_probing<4, Hasher>{d_hasher};
+      return cuco::linear_probing<nested_contains_group_size, Hasher>{d_hasher};
     } else {
       return cuco::linear_probing<1, Hasher>{d_hasher};
     }

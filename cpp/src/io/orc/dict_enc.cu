@@ -34,6 +34,8 @@
 
 #include <rmm/cuda_stream_view.hpp>
 
+#include <algorithm>
+
 namespace cudf::io::orc::detail {
 
 constexpr int char_count_block_size = 256;
@@ -110,10 +112,12 @@ using probing_scheme_type = cuco::linear_probing<map_cg_size, hash_functor>;
 template <int block_size>
 CUDF_KERNEL void __launch_bounds__(block_size)
   populate_dictionary_hash_maps_kernel(device_2dspan<stripe_dictionary> dictionaries,
-                                       device_span<orc_column_device_view const> columns)
+                                       device_span<orc_column_device_view const> columns,
+                                       unsigned int blocks_per_dictionary)
 {
-  auto const col_idx    = blockIdx.x / dictionaries.size().second;
-  auto const stripe_idx = blockIdx.x % dictionaries.size().second;
+  auto const dict_idx   = blockIdx.x / blocks_per_dictionary;
+  auto const col_idx    = dict_idx / dictionaries.size().second;
+  auto const stripe_idx = dict_idx % dictionaries.size().second;
   auto const t          = threadIdx.x;
   auto& dict            = dictionaries[col_idx][stripe_idx];
   auto const& col       = columns[dict.column_idx];
@@ -128,23 +132,22 @@ CUDF_KERNEL void __launch_bounds__(block_size)
                                            cuco::empty_value{VALUE_SENTINEL},
                                            equality_fn,
                                            probing_scheme_type{hash_fn},
-                                           cuco::thread_scope_block,
+                                           cuco::thread_scope_device,
                                            storage_ref};
 
   // Create a map ref with `cuco::insert` operator
   auto has_map_insert_ref = hash_map_ref.rebind_operators(cuco::insert);
 
-  auto const start_row = dict.start_row;
   auto const end_row   = dict.start_row + dict.num_rows;
+  auto const first_row = static_cast<thread_index_type>(dict.start_row) +
+                         (blockIdx.x % blocks_per_dictionary) * block_size + t;
+  auto const stride = static_cast<thread_index_type>(blocks_per_dictionary) * block_size;
 
   size_type entry_count{0};
   size_type char_count{0};
 
-  // all threads should loop the same number of times
-  for (thread_index_type cur_row = start_row + t; cur_row - t < end_row; cur_row += block_size) {
-    auto const is_valid = cur_row < end_row and col.is_valid(cur_row);
-
-    if (is_valid) {
+  for (auto cur_row = first_row; cur_row < end_row; cur_row += stride) {
+    if (col.is_valid(cur_row)) {
       // insert element at cur_row to hash map and count successful insertions
       auto const is_unique = has_map_insert_ref.insert(cuco::pair{cur_row, cur_row});
 
@@ -153,8 +156,6 @@ CUDF_KERNEL void __launch_bounds__(block_size)
         char_count += col.element<string_view>(cur_row).size_bytes();
       }
     }
-    // ensure that threads access adjacent rows in each iteration
-    __syncthreads();
   }
 
   using block_reduce = hipcub::BlockReduce<size_type, block_size>;
@@ -165,8 +166,8 @@ CUDF_KERNEL void __launch_bounds__(block_size)
   auto const block_char_count = block_reduce(reduce_storage).Sum(char_count);
 
   if (t == 0) {
-    dict.entry_count = block_entry_count;
-    dict.char_count  = block_char_count;
+    atomicAdd(&dict.entry_count, block_entry_count);
+    atomicAdd(&dict.char_count, block_char_count);
   }
 }
 
@@ -203,10 +204,12 @@ CUDF_KERNEL void __launch_bounds__(block_size)
 template <int block_size>
 CUDF_KERNEL void __launch_bounds__(block_size)
   get_dictionary_indices_kernel(device_2dspan<stripe_dictionary> dictionaries,
-                                device_span<orc_column_device_view const> columns)
+                                device_span<orc_column_device_view const> columns,
+                                unsigned int blocks_per_dictionary)
 {
-  auto const col_idx    = blockIdx.x / dictionaries.size().second;
-  auto const stripe_idx = blockIdx.x % dictionaries.size().second;
+  auto const dict_idx   = blockIdx.x / blocks_per_dictionary;
+  auto const col_idx    = dict_idx / dictionaries.size().second;
+  auto const stripe_idx = dict_idx % dictionaries.size().second;
   auto const t          = threadIdx.x;
   auto const& dict      = dictionaries[col_idx][stripe_idx];
   auto const& col       = columns[dict.column_idx];
@@ -223,16 +226,18 @@ CUDF_KERNEL void __launch_bounds__(block_size)
                                            cuco::empty_value{VALUE_SENTINEL},
                                            equality_fn,
                                            probing_scheme_type{hash_fn},
-                                           cuco::thread_scope_block,
+                                           cuco::thread_scope_device,
                                            storage_ref};
 
   // Create a map ref with `cuco::insert` operator
   auto has_map_find_ref = hash_map_ref.rebind_operators(cuco::find);
 
-  auto const start_row = dict.start_row;
   auto const end_row   = dict.start_row + dict.num_rows;
+  auto const first_row = static_cast<thread_index_type>(dict.start_row) +
+                         (blockIdx.x % blocks_per_dictionary) * block_size + t;
+  auto const stride = static_cast<thread_index_type>(blocks_per_dictionary) * block_size;
 
-  for (thread_index_type cur_row = start_row + t; cur_row < end_row; cur_row += block_size) {
+  for (auto cur_row = first_row; cur_row < end_row; cur_row += stride) {
     if (col.is_valid(cur_row)) {
       auto const found_slot = has_map_find_ref.find(cur_row);
       // Fail if we didn't find the previously inserted key.
@@ -243,14 +248,21 @@ CUDF_KERNEL void __launch_bounds__(block_size)
   }
 }
 
+static unsigned int dictionary_blocks(std::size_t dictionary_count)
+{
+  return static_cast<unsigned int>(
+    std::min(std::size_t{64}, cudf::util::div_rounding_up_safe(std::size_t{256}, dictionary_count)));
+}
+
 void populate_dictionary_hash_maps(device_2dspan<stripe_dictionary> dictionaries,
                                    device_span<orc_column_device_view const> columns,
                                    rmm::cuda_stream_view stream)
 {
   if (dictionaries.count() == 0) { return; }
+  auto const blocks        = dictionary_blocks(dictionaries.count());
   constexpr int block_size = 256;
   populate_dictionary_hash_maps_kernel<block_size>
-    <<<dictionaries.count(), block_size, 0, stream.value()>>>(dictionaries, columns);
+    <<<dictionaries.count() * blocks, block_size, 0, stream.value()>>>(dictionaries, columns, blocks);
 }
 
 void collect_map_entries(device_2dspan<stripe_dictionary> dictionaries,
@@ -267,9 +279,10 @@ void get_dictionary_indices(device_2dspan<stripe_dictionary> dictionaries,
                             rmm::cuda_stream_view stream)
 {
   if (dictionaries.count() == 0) { return; }
-  constexpr int block_size = 1024;
+  auto const blocks        = dictionary_blocks(dictionaries.count());
+  constexpr int block_size = 256;
   get_dictionary_indices_kernel<block_size>
-    <<<dictionaries.count(), block_size, 0, stream.value()>>>(dictionaries, columns);
+    <<<dictionaries.count() * blocks, block_size, 0, stream.value()>>>(dictionaries, columns, blocks);
 }
 
 }  // namespace cudf::io::orc::detail

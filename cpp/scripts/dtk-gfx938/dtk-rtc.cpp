@@ -4,6 +4,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -18,6 +19,7 @@ struct Bitcode {
 extern "C" hiprtcResult hiprtcGetLoweredName(hiprtcProgram prog, char const* expression, char const** lowered)
 {
   auto const orig = reinterpret_cast<decltype(&hiprtcGetLoweredName)>(dlsym(RTLD_NEXT,"hiprtcGetLoweredName"));
+  if (!orig) return HIPRTC_ERROR_INTERNAL_ERROR;
   auto const rc = orig(prog, expression, lowered);
   if (rc != HIPRTC_ERROR_NAME_EXPRESSION_NOT_VALID || !expression || !lowered) return rc;
   try {
@@ -42,6 +44,7 @@ extern "C" hiprtcResult hiprtcGetLoweredName(hiprtcProgram prog, char const* exp
 extern "C" hiprtcResult hiprtcDestroyProgram(hiprtcProgram* prog)
 {
   auto const orig = reinterpret_cast<decltype(&hiprtcDestroyProgram)>(dlsym(RTLD_NEXT,"hiprtcDestroyProgram"));
+  if (!orig) return HIPRTC_ERROR_INTERNAL_ERROR;
   if (prog) {
     std::lock_guard<std::mutex> lock(names_mutex);
     names.erase(*prog);
@@ -49,9 +52,27 @@ extern "C" hiprtcResult hiprtcDestroyProgram(hiprtcProgram* prog)
   return orig(prog);
 }
 
-extern "C" hiprtcResult hiprtcCompileProgram(hiprtcProgram program,int n,const char* const* options){
- auto original=reinterpret_cast<decltype(&hiprtcCompileProgram)>(dlsym(RTLD_NEXT,"hiprtcCompileProgram"));
- std::vector<const char*> args(options,options+n);
- args.push_back("--gpu-max-threads-per-block=1024");
- return original(program,static_cast<int>(args.size()),args.data());
+extern "C" hiprtcResult hiprtcCompileProgram(hiprtcProgram program,
+                                              int n,
+                                              const char* const* options)
+{
+  auto const original = reinterpret_cast<decltype(&hiprtcCompileProgram)>(
+    dlsym(RTLD_NEXT, "hiprtcCompileProgram"));
+  if (!original) return HIPRTC_ERROR_INTERNAL_ERROR;
+  if (n < 0 || (n > 0 && !options)) return HIPRTC_ERROR_INVALID_INPUT;
+  try {
+    std::vector<char const*> args;
+    for (int i = 0; i < n; ++i) {
+      if (!options[i]) return HIPRTC_ERROR_INVALID_INPUT;
+      std::string_view const opt{options[i]};
+      if (opt == "--gpu-max-threads-per-block" || opt.find("--gpu-max-threads-per-block=") == 0) {
+        return original(program, n, options);
+      }
+      args.push_back(options[i]);
+    }
+    args.push_back("--gpu-max-threads-per-block=1024");
+    return original(program, static_cast<int>(args.size()), args.data());
+  } catch (...) {
+    return HIPRTC_ERROR_OUT_OF_MEMORY;
+  }
 }

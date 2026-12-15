@@ -54,13 +54,6 @@ if(CMAKE_BUILD_TYPE MATCHES Debug)
   # NOTE(HIP/AMD): CMake incorrectly sets -O as default debug flag, see
   # https://github.com/Kitware/CMake/commit/b805f55325382ede2e3b4e426e4e837d371b7330
   set(CMAKE_HIP_FLAGS_DEBUG "-Og -g -ggdb")
-  # NOTE(HIP/AMD): We use -mcmodel=large here to ensure that all code and data references remain
-  # valid, even if the executable or shared object becomes very large. The default small code model
-  # on x86-64 uses 32-bit relative addressing, which can overflow for large binaries.
-  add_compile_options(-mcmodel=large)
-  add_link_options(-mcmodel=large)
-  add_link_options(-fuse-ld=lld)
-
 endif()
 
 # Set cuDF target properties including RPATH, compile options, and flags
@@ -107,10 +100,15 @@ macro(set_cudf_target_properties)
     )
   endif()
 
+  # libcudf needs the large code model for its device images. Keep it local to the target
+  # with the linker script that places .ltext after the unwind index. Some LLD versions
+  # misorder unwind entries when large-model objects are linked without that layout.
   target_compile_options(
-    cudf PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_FLAGS}>"
+    cudf PRIVATE -mcmodel=large "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_FLAGS}>"
                  "$<$<COMPILE_LANGUAGE:HIP>:${CUDF_GPU_FLAGS}>"
   )
+  target_link_options(cudf PRIVATE "$<HOST_LINK:-mcmodel=large>"
+                                   "$<$<CONFIG:Debug>:$<HOST_LINK:-fuse-ld=lld>>")
 
   target_compile_definitions(
     cudf PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:${CUDF_CXX_DEFINITIONS}>"

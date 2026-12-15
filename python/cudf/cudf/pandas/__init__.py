@@ -26,8 +26,7 @@
 import os
 import warnings
 
-from cuda.bindings import runtime
-from hip import hip
+from cupy.cuda import runtime
 
 import pylibcudf
 import rmm.mr
@@ -66,45 +65,31 @@ def install():
     ):
         return
 
-    try:
-        # The default mode is "managed_pool" if UVM is supported, otherwise "pool"
-        # Ensure CUDA is initialized before checking cudaDevAttrConcurrentManagedAccess
-        runtime.cudaFree(0)
-        err, supports_managed_access = runtime.cudaDeviceGetAttribute(
-            runtime.cudaDeviceAttr.cudaDevAttrConcurrentManagedAccess, 0
-        )
-        if err != runtime.cudaError_t.cudaSuccess:
-            raise RuntimeError(
-                f"Failed to check cudaDevAttrConcurrentManagedAccess with error {err}"
-            )
-        managed_memory_is_supported = supports_managed_access != 0
-    except RuntimeError as e:
-        warnings.warn(str(e))
-        return
     rmm_mode = os.getenv("CUDF_PANDAS_RMM_MODE")
     rmm_mode_explicitly_set = rmm_mode is not None
-    if rmm_mode is None:
-        rmm_mode = "managed_pool" if managed_memory_is_supported else "pool"
+    if rmm_mode is not None and rmm_mode not in {
+        "cuda",
+        "pool",
+        "async",
+        "managed",
+        "managed_pool",
+    }:
+        raise ValueError(f"Unsupported {rmm_mode=}")
 
-    # TODO(HIP/AMD): On MI300A, prefetching is not supported due to a known ROCm issue. Bypass prefetching by default.
-    is_mi300a = False
-    # The rocm.bindings HIP API returns (error, properties) and takes only the
-    # device id; the older populate-in-place form hipGetDeviceProperties(prop, 0)
-    # is no longer valid and raises TypeError under recent hip-python.
-    err, prop = hip.hipGetDeviceProperties(0)
-    if err != hip.hipError_t.hipSuccess:
-        raise RuntimeError(
-            f"Failed to query device properties with error {err}"
-        )
-    # Older hip-python returned the device name fields as bytes, newer ones
-    # return str, so accept either.
+    try:
+        prop = runtime.getDeviceProperties(runtime.getDevice())
+    except runtime.CUDARuntimeError as e:
+        warnings.warn(str(e))
+        return
+    managed_memory_is_supported = bool(prop["concurrentManagedAccess"])
+
     def _as_text(value):
         if isinstance(value, bytes):
             return value.decode("utf-8")
         return value or ""
 
-    arch_name = _as_text(prop.name)
-    gcn_arch_name = _as_text(getattr(prop, "gcnArchName", ""))
+    arch_name = _as_text(prop["name"])
+    gcn_arch_name = _as_text(prop.get("gcnArchName", ""))
 
     # Extract the base GCN architecture (e.g., "gfx1100")
     import re
@@ -112,8 +97,7 @@ def install():
     gfx_match = re.match(r"(gfx[0-9a-fA-F]+)", gcn_arch_name)
     gfx_arch = gfx_match.group(1) if gfx_match else ""
 
-    if "300A" in arch_name:
-        is_mi300a = True
+    is_mi300a = "300A" in arch_name
 
     # According to LLVM AMDGPU documentation, gfx11xx (RDNA 3/3.5) and gfx1200/gfx1201 (RDNA 4)
     # do not support XNACK (they are listed without xnack in the target features column)
@@ -131,7 +115,14 @@ def install():
     )
     bypass_check = os.getenv("CUDF_PANDAS_BYPASS_XNACK_CHECK", "0") == "1"
 
-    if "managed" in rmm_mode:
+    if rmm_mode is None:
+        can_use_managed = managed_memory_is_supported and (
+            hsa_xnack != "0" or is_mi300a or is_rdna_arch or bypass_check
+        )
+        rmm_mode = "managed_pool" if can_use_managed else "pool"
+
+    managed_mode = rmm_mode in {"managed", "managed_pool"}
+    if managed_mode:
         if not managed_memory_is_supported:
             raise ValueError(
                 f"Managed memory is not supported on this system, so the requested {rmm_mode=} is invalid."
@@ -169,50 +160,25 @@ def install():
             )
         return
 
-    free_memory, _ = rmm.mr.available_device_memory()
-    free_memory = int(round(float(free_memory) * 0.80 / 256) * 256)
-    new_mr = current_mr
-
-    if rmm_mode == "pool":
+    new_mr = rmm.mr.ManagedMemoryResource() if managed_mode else current_mr
+    if rmm_mode in {"pool", "managed_pool"}:
+        # Free device memory does not describe the backing capacity of a managed pool.
+        initial_size = 0
+        if not managed_mode:
+            free_memory, _ = rmm.mr.available_device_memory()
+            initial_size = int(round(float(free_memory) * 0.80 / 256) * 256)
         new_mr = rmm.mr.PoolMemoryResource(
-            current_mr,
-            initial_pool_size=free_memory,
+            new_mr, initial_pool_size=initial_size
         )
     elif rmm_mode == "async":
         new_mr = rmm.mr.CudaAsyncMemoryResource()
-    elif "managed" in rmm_mode:
-        if not managed_memory_is_supported:
-            raise ValueError(
-                "Managed memory is not supported on this system, so the "
-                f"requested {rmm_mode=} is invalid."
-            )
-        if rmm_mode == "managed":
-            # TODO(HIP/AMD): only wrap in a PrefetchResourceAdaptor when
-            # prefetching is supported (disabled on MI300A and RDNA archs).
-            managed_mr = rmm.mr.ManagedMemoryResource()
-            if use_prefetch_adaptor:
-                new_mr = rmm.mr.PrefetchResourceAdaptor(managed_mr)
-            else:
-                new_mr = managed_mr
-        elif rmm_mode == "managed_pool":
-            # TODO(HIP/AMD): only wrap in a PrefetchResourceAdaptor when
-            # prefetching is supported (disabled on MI300A and RDNA archs).
-            pool_mr = rmm.mr.PoolMemoryResource(
-                rmm.mr.ManagedMemoryResource(),
-                initial_pool_size=free_memory,
-            )
-            if use_prefetch_adaptor:
-                new_mr = rmm.mr.PrefetchResourceAdaptor(pool_mr)
-            else:
-                new_mr = pool_mr
-        else:
-            raise ValueError(f"Unsupported {rmm_mode=}")
-    elif rmm_mode != "cuda":
-        raise ValueError(f"Unsupported {rmm_mode=}")
+
+    if managed_mode and use_prefetch_adaptor:
+        new_mr = rmm.mr.PrefetchResourceAdaptor(new_mr)
 
     rmm.mr.set_current_device_resource(new_mr)
 
-    if use_prefetch_adaptor:
+    if managed_mode and use_prefetch_adaptor:
         pylibcudf.prefetch.enable()
 
 

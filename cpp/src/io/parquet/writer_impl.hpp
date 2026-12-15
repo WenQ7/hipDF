@@ -162,6 +162,7 @@ class writer::impl {
                          // indicate that we are guaranteeing a single table
                          // write. This enables some internal optimizations.
   std::vector<std::unique_ptr<data_sink>> const _out_sink;
+  std::vector<std::vector<char>*> const _host_buffers;
 
   // Internal states, filled during `write()` and written to sink during `write` and `close()`.
   std::unique_ptr<table_input_metadata> _table_meta;

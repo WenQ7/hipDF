@@ -35,6 +35,7 @@ __all__: list[str] = [
     "RunConfig",
     "build_parser",
     "get_data",
+    "group_by_rollup",
     "parse_args",
     "run_duckdb",
     "run_polars",
@@ -360,6 +361,23 @@ class HardwareInfo:
             # No GPUs -- probably running in CPU mode
             gpus = []
         return cls(gpus=gpus)
+
+
+def group_by_rollup(
+    frame: pl.LazyFrame, keys: list[str], **aggregates: pl.Expr
+) -> pl.LazyFrame:
+    """Aggregate every prefix of the grouping keys, including the grand total."""
+    schema = frame.select(keys).collect_schema()
+    levels = []
+    for n in range(len(keys), -1, -1):
+        level = (
+            frame.group_by(keys[:n]).agg(**aggregates)
+            if n
+            else frame.select(**aggregates)
+        )
+        omitted_keys = [pl.lit(None, dtype=schema[k]).alias(k) for k in keys[n:]]
+        levels.append(level.with_columns(omitted_keys).select(*keys, *aggregates))
+    return pl.concat(levels)
 
 
 def get_data(path: str | Path, table_name: str, suffix: str = "") -> pl.LazyFrame:

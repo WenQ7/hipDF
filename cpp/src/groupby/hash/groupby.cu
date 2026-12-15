@@ -8,6 +8,31 @@
 #include "groupby/common/utils.hpp"
 #include "helpers.cuh"
 
+#ifdef CUDF_ENABLE_GROUPBY_SUM_FAST_PATHS
+#include "groupby/common/single_group_sum.hpp"
+
+#include <cudf/column/column_factories.hpp>
+#include <cudf/detail/copy.hpp>
+#include <cudf/detail/utilities/device_atomics.cuh>
+
+#include <rmm/device_scalar.hpp>
+#include <rmm/device_uvector.hpp>
+#include <rmm/exec_policy.hpp>
+
+#include <rocprim/device/device_reduce.hpp>
+#include <rocprim/iterator/transform_iterator.hpp>
+
+#include <cuda/atomic>
+#include <cuda/iterator>
+#include <cuda/std/bit>
+#include <thrust/copy.h>
+#include <thrust/for_each.h>
+#include <thrust/transform_reduce.h>
+
+#include <algorithm>
+#include <limits>
+#endif
+
 #include <cudf/aggregation.hpp>
 #include <cudf/detail/aggregation/result_cache.hpp>
 #include <cudf/detail/groupby.hpp>
@@ -23,12 +48,157 @@
 
 #include <rmm/cuda_stream_view.hpp>
 
+#include <cstdint>
 #include <memory>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace cudf::groupby::detail::hash {
 namespace {
+
+#ifdef CUDF_ENABLE_GROUPBY_SUM_FAST_PATHS
+bool has_one_floating_key(column_view const& column, rmm::cuda_stream_view stream)
+{
+  auto const* keys = column.begin<double>();
+  // Compare against the first key on the device. Preserve the hash path for
+  // NaNs and mixed signed zeroes without synchronizing to sample a prefix.
+  auto const matches_first = [keys] __device__(double value) {
+    auto const first = keys[0];
+    return value == first &&
+           cuda::std::bit_cast<std::uint64_t>(value) == cuda::std::bit_cast<std::uint64_t>(first);
+  };
+  auto const matches = rocprim::make_transform_iterator(keys, matches_first);
+  auto const all     = [] __device__(bool left, bool right) { return left && right; };
+  rmm::device_scalar<bool> uniform(stream, cudf::get_current_device_resource_ref());
+  std::size_t bytes = 0;
+  auto const reduce = [&](void* storage) {
+    return rocprim::reduce(storage,
+                           bytes,
+                           matches,
+                           uniform.data(),
+                           true,
+                           static_cast<std::size_t>(column.size()),
+                           all,
+                           stream.value());
+  };
+  CUDF_CUDA_TRY(reduce(nullptr));
+  rmm::device_buffer scratch(bytes, stream, cudf::get_current_device_resource_ref());
+  CUDF_CUDA_TRY(reduce(scratch.data()));
+  return uniform.value(stream);
+}
+
+struct key_bounds {
+  std::int32_t lo;
+  std::int32_t hi;
+};
+
+key_bounds integer_key_bounds(column_view const& keys, rmm::cuda_stream_view stream)
+{
+  auto const scratch = cudf::get_current_device_resource_ref();
+  return thrust::transform_reduce(
+    rmm::exec_policy_nosync(stream, scratch),
+    keys.begin<std::int32_t>(),
+    keys.end<std::int32_t>(),
+    [] __device__(std::int32_t key) { return key_bounds{key, key}; },
+    key_bounds{std::numeric_limits<std::int32_t>::max(), std::numeric_limits<std::int32_t>::min()},
+    [] __device__(key_bounds a, key_bounds b) {
+      return key_bounds{a.lo < b.lo ? a.lo : b.lo, a.hi > b.hi ? a.hi : b.hi};
+    });
+}
+
+// A bounded key range allows direct addressing instead of a hash table sized
+// for the input. Keep presence separate from the sum so zero sums survive.
+std::unique_ptr<table> try_dense_sum(column_view const& keys,
+                                     key_bounds range,
+                                     aggregation_request const& request,
+                                     cudf::detail::result_cache* cache,
+                                     rmm::cuda_stream_view stream,
+                                     rmm::device_async_resource_ref mr)
+{
+  auto const scratch = cudf::get_current_device_resource_ref();
+  auto const width   = std::int64_t{range.hi} - range.lo + 1;
+  // Spread hot keys over several partial sums. Keep the total scratch bounded
+  // even for ranges with many gaps, using at most one bin per 16 input rows.
+  if (width > keys.size() / 16) { return nullptr; }
+  auto const size    = static_cast<size_type>(width);
+  auto const stride  = size | 1;  // Avoid a power-of-two stride between partials.
+  size_type partials = 1;
+  while (partials < 32 && 2 * partials <= keys.size() / 16 / stride) { partials *= 2; }
+
+  struct bin {
+    std::int64_t total;
+    std::int32_t present;
+  };
+  rmm::device_uvector<bin> bins(partials * stride, stream, scratch);
+  CUDF_CUDA_TRY(cudaMemsetAsync(bins.data(), 0, bins.size() * sizeof(bin), stream.value()));
+  auto const first = cuda::counting_iterator<size_type>{0};
+  thrust::for_each_n(
+    rmm::exec_policy_nosync(stream, scratch),
+    first,
+    keys.size(),
+    [keys   = keys.begin<std::int32_t>(),
+     values = request.values.begin<std::int32_t>(),
+     bins   = bins.data(),
+     lo     = range.lo,
+     stride,
+     partials] __device__(size_type row) {
+      auto const partial = (row / 64) & (partials - 1);
+      auto& b            = bins[partial * stride + (keys[row] - lo)];
+      cuda::atomic_ref<std::int32_t, cuda::thread_scope_device> present{b.present};
+      if (!present.load(cuda::std::memory_order_relaxed)) {
+        present.store(1, cuda::std::memory_order_relaxed);
+      }
+      cudf::detail::atomic_add(&b.total, std::int64_t{values[row]});
+    });
+
+  if (partials > 1) {
+    thrust::for_each_n(
+      rmm::exec_policy_nosync(stream, scratch),
+      first,
+      size,
+      [bins = bins.data(), stride, partials] __device__(size_type i) {
+        auto sum = bins[i];
+        for (size_type part = 1; part < partials; ++part) {
+          auto const& next = bins[part * stride + i];
+          sum.total += next.total;
+          sum.present |= next.present;
+        }
+        bins[i] = sum;
+      });
+  }
+
+  rmm::device_uvector<size_type> indices(size, stream, scratch);
+  auto const end = thrust::copy_if(rmm::exec_policy_nosync(stream, scratch),
+                                   first,
+                                   first + size,
+                                   indices.begin(),
+                                   [bins = bins.data()] __device__(size_type i) {
+                                     return bins[i].present != 0;
+                                   });
+  auto const groups = static_cast<size_type>(end - indices.begin());
+  auto result_keys   = make_numeric_column(keys.type(), groups, mask_state::UNALLOCATED, stream, mr);
+  auto sums =
+    make_numeric_column(data_type{type_id::INT64}, groups, mask_state::UNALLOCATED, stream, mr);
+  thrust::for_each_n(
+    rmm::exec_policy_nosync(stream, scratch),
+    first,
+    groups,
+    [indices = indices.data(),
+     keys    = result_keys->mutable_view().data<std::int32_t>(),
+     sums    = sums->mutable_view().data<std::int64_t>(),
+     bins    = bins.data(),
+     lo      = range.lo] __device__(size_type i) {
+      auto const slot = indices[i];
+      keys[i]         = lo + slot;
+      sums[i]         = bins[slot].total;
+    });
+  cache->add_result(request.values, *request.aggregations.front(), std::move(sums));
+  std::vector<std::unique_ptr<column>> columns;
+  columns.emplace_back(std::move(result_keys));
+  return std::make_unique<table>(std::move(columns));
+}
+#endif
 
 std::unique_ptr<table> dispatch_groupby(table_view const& keys,
                                         host_span<aggregation_request const> requests,
@@ -38,6 +208,38 @@ std::unique_ptr<table> dispatch_groupby(table_view const& keys,
                                         rmm::cuda_stream_view stream,
                                         rmm::device_async_resource_ref mr)
 {
+#ifdef CUDF_ENABLE_GROUPBY_SUM_FAST_PATHS
+  // For large, potentially uniform primitive keys, proving equality is cheaper than
+  // allocating a hash table sized for the input and then extracting its single key.
+  if (keys.num_rows() >= (1 << 20) && keys.num_columns() == 1 && requests.size() == 1 &&
+      requests.front().aggregations.size() == 1 &&
+      requests.front().aggregations.front()->kind == aggregation::SUM && !keys.column(0).nullable()) {
+    auto const& request = requests.front();
+    auto const keys_col = keys.column(0);
+    auto const key_type = keys_col.type().id();
+    auto const val_type = request.values.type();
+    bool uniform = false;
+    if (key_type == type_id::INT32 && val_type.id() == type_id::INT32) {
+      // One range reduction proves both uniformity and the direct-addressing bounds.
+      auto const range = integer_key_bounds(keys_col, stream);
+      uniform          = range.lo == range.hi;
+      if (!uniform && !request.values.nullable()) {
+        if (auto result = try_dense_sum(keys_col, range, request, cache, stream, mr)) {
+          return result;
+        }
+      }
+    } else if (key_type == type_id::FLOAT64 && is_floating_point(val_type)) {
+      uniform = has_one_floating_key(keys_col, stream);
+    }
+    if (uniform) {
+      auto const output_type = cudf::detail::target_type(val_type, aggregation::SUM);
+      cache->add_result(request.values, *request.aggregations.front(),
+                        single_group_sum(request.values, output_type, stream, mr));
+      return std::make_unique<table>(cudf::detail::slice(keys, {0, 1}, stream).front(), stream, mr);
+    }
+  }
+#endif
+
   auto const null_keys_are_equal  = null_equality::EQUAL;
   auto const has_null             = nullate::DYNAMIC{cudf::has_nested_nulls(keys)};
   auto const skip_rows_with_nulls = keys_have_nulls and include_null_keys == null_policy::EXCLUDE;

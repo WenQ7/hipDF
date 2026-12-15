@@ -335,49 +335,37 @@ void write_chunked(data_sink* out_sink,
                    rmm::cuda_stream_view stream,
                    rmm::device_async_resource_ref mr)
 {
-  // algorithm outline:
-  //
-  //  for_each(strings_column.begin(), strings_column.end(),
-  //           [sink = out_sink](auto str_row) mutable {
-  //               auto host_buffer = str_row.host_buffer();
-  //               sink->host_write(host_buffer_.data(), host_buffer_.size());
-  //           });//or...sink->device_write(device_buffer,...);
-  //
-  // added line_terminator functionality
-  //
-
   CUDF_EXPECTS(str_column_view.size() > 0, "Unexpected empty strings column.");
 
   cudf::string_scalar newline{
     options.get_line_terminator(), true, stream, cudf::get_current_device_resource_ref()};
 
-  // use strings concatenate to build the final CSV output in device memory
+  auto const total_size = str_column_view.chars_size(stream) +
+                          static_cast<int64_t>(newline.size()) * str_column_view.size();
+  auto const single_string = total_size < std::numeric_limits<size_type>::max();
   auto contents_w_nl = [&] {
-    auto const total_size =
-      str_column_view.chars_size(stream) + (newline.size() * str_column_view.size());
     auto const empty_str = string_scalar("", true, stream, cudf::get_current_device_resource_ref());
-    // use join_strings when the output will be less than 2GB
-    if (total_size < static_cast<int64_t>(std::numeric_limits<size_type>::max())) {
-      return cudf::strings::detail::join_strings(str_column_view, newline, empty_str, stream, mr)
-        ->release();
+    if (single_string) {
+      return cudf::strings::detail::join_strings_bytes(
+        str_column_view, newline, empty_str, true, stream, mr);
     }
     auto nl_col = cudf::make_column_from_scalar(
       newline, str_column_view.size(), stream, cudf::get_current_device_resource_ref());
-    // convert the last element into an empty string by resetting the last offset value
+    // Keep the final terminator separate when the chunk exceeds the single-string limit.
     auto& offsets     = nl_col->child(strings_column_view::offsets_column_index);
     auto offsets_view = offsets.mutable_view();
     cudf::fill_in_place(offsets_view,
-                        offsets.size() - 1,  // set the last element with
-                        offsets.size(),      // the value from 2nd to last element
+                        offsets.size() - 1,
+                        offsets.size(),
                         *cudf::detail::get_element(offsets.view(), offsets.size() - 2, stream, mr),
                         stream);
     auto const nl_tbl = cudf::table_view({str_column_view.parent(), nl_col->view()});
-    return cudf::strings::detail::concatenate(
-             nl_tbl, empty_str, empty_str, strings::separator_on_nulls::NO, stream, mr)
-      ->release();
+    auto rows = cudf::strings::detail::concatenate(
+      nl_tbl, empty_str, empty_str, strings::separator_on_nulls::NO, stream, mr);
+    return std::move(*rows->release().data);
   }();
-  auto const total_num_bytes = contents_w_nl.data->size();
-  auto const ptr_all_bytes   = static_cast<char const*>(contents_w_nl.data->data());
+  auto const total_num_bytes = contents_w_nl.size();
+  auto const ptr_all_bytes   = static_cast<char const*>(contents_w_nl.data());
 
   if (out_sink->is_device_write_preferred(total_num_bytes)) {
     // Direct write from device memory
@@ -390,12 +378,13 @@ void write_chunked(data_sink* out_sink,
     out_sink->host_write(h_bytes.data(), total_num_bytes);
   }
 
-  // Needs newline at the end, to separate from next chunk
-  if (out_sink->is_device_write_preferred(newline.size())) {
-    out_sink->device_write(newline.data(), newline.size(), stream);
-  } else {
-    out_sink->host_write(options.get_line_terminator().data(),
-                         options.get_line_terminator().size());
+  if (!single_string) {
+    if (out_sink->is_device_write_preferred(newline.size())) {
+      out_sink->device_write(newline.data(), newline.size(), stream);
+    } else {
+      auto const& terminator = options.get_line_terminator();
+      out_sink->host_write(terminator.data(), terminator.size());
+    }
   }
 }
 

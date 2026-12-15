@@ -879,6 +879,75 @@ TEST_F(JsonReaderTest, JsonLinesMultipleFilesByteRange_LoadAllFiles)
                                                 9000}});
 }
 
+TEST_F(JsonReaderTest, CompactNumericRecords)
+{
+  std::string data = R"({"z":-20,"rate":1.25e2,"id":0}
+{"z":3,"rate":-0.5,"id":4294967296})";
+  for (bool trailing_newline : {false, true}) {
+    if (trailing_newline) { data += '\n'; }
+    auto const source = cudf::io::source_info{cudf::host_span<char const>{data.data(), data.size()}};
+    auto opts         = cudf::io::json_reader_options::builder(source).lines(true).build();
+    auto result       = cudf::io::read_json(opts);
+    ASSERT_EQ(result.tbl->num_columns(), 3);
+    EXPECT_EQ(result.metadata.schema_info[0].name, "z");
+    EXPECT_EQ(result.metadata.schema_info[1].name, "rate");
+    EXPECT_EQ(result.metadata.schema_info[2].name, "id");
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result.tbl->get_column(0), int64_wrapper({-20, 3}));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result.tbl->get_column(1), float64_wrapper({125.0, -0.5}));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result.tbl->get_column(2), int64_wrapper({0LL, 4294967296LL}));
+
+    opts.set_dtypes(std::vector<data_type>{dtype<int16_t>(), dtype<double>(), dtype<int64_t>()});
+    opts.set_na_values({"-20"});
+    result = cudf::io::read_json(opts);
+    int16_wrapper const expected{{0, 3}, {false, true}};
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(result.tbl->get_column(0), expected);
+  }
+}
+
+TEST_F(JsonReaderTest, NumericRecordsWithLateFieldReordering)
+{
+  std::string data;
+  std::vector<int64_t> x;
+  std::vector<int64_t> y;
+  for (int i = 0; i < 512; ++i) {
+    data += R"({"rate":-1,"rate_us":2})" "\n";
+    x.push_back(-1);
+    y.push_back(2);
+  }
+  data += R"({"rate_us":13,"rate":7})";
+  x.push_back(7);
+  y.push_back(13);
+  auto const source = cudf::io::source_info{cudf::host_span<char const>{data.data(), data.size()}};
+  auto const result =
+    cudf::io::read_json(cudf::io::json_reader_options::builder(source).lines(true).build());
+  ASSERT_EQ(result.tbl->num_columns(), 2);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(result.tbl->get_column(0), int64_wrapper(x.begin(), x.end()));
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(result.tbl->get_column(1), int64_wrapper(y.begin(), y.end()));
+}
+
+TEST_F(JsonReaderTest, NumericRecordBoundaries)
+{
+  auto read = [](std::string const& data) {
+    auto const source = cudf::io::source_info{cudf::host_span<char const>{data.data(), data.size()}};
+    return cudf::io::read_json(cudf::io::json_reader_options::builder(source).lines(true).build());
+  };
+  auto const large = read(R"({"n":18446744073709551616}
+{"n":-9223372036854775809})");
+  strings_wrapper const expected{"18446744073709551616", "-9223372036854775809"};
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(large.tbl->get_column(0), expected);
+
+  // The compact first record must not determine how later rows are interpreted.
+  for (std::string const& row : std::vector<std::string>{
+         R"({"n":2,})", R"({})", R"({"n":"2"})", "", R"({"n":null})", R"({"nn":2})"}) {
+    SCOPED_TRACE(row);
+    std::string const data = R"({"n":123456789})" "\n" + row + "\n" R"({"n":3})";
+    auto const result      = read(data);
+    auto const spaced      = read(" " + data);
+    EXPECT_EQ(result.metadata.schema_info, spaced.metadata.schema_info);
+    CUDF_TEST_EXPECT_TABLES_EQUAL(result.tbl->view(), spaced.tbl->view());
+  }
+}
+
 TEST_P(JsonReaderRecordTest, JsonLinesObjects)
 {
   const std::string fname = temp_env->get_temp_dir() + "JsonLinesObjectsTest.json";

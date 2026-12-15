@@ -22,6 +22,23 @@ namespace cudf::detail {
 using hash_join_hasher = cudf::hashing::detail::MurmurHash3_x86_32<cudf::hash_value_type>;
 using hash_table_t     = typename cudf::detail::hash_join<hash_join_hasher>::impl::hash_table_t;
 
+inline bool is_single_word_join_key(table_view const& keys)
+{
+  if (keys.num_columns() != 1) { return false; }
+  auto const key = keys.column(0);
+  return !key.nullable() && (key.type().id() == type_id::INT32 || key.type().id() == type_id::UINT32);
+}
+
+struct single_word_hasher {
+  uint32_t const* keys;
+
+  __device__ hash_value_type operator()(size_type row) const
+  {
+    // Match the primitive build-side row hasher for a single 32-bit integer.
+    return hashing::detail::MurmurHash3_x86_32<uint32_t>{}(keys[row]);
+  }
+};
+
 bool is_trivial_join(table_view const& left, table_view const& right, join_kind join_type);
 
 void validate_hash_join_probe(table_view const& right, table_view const& left, bool has_nulls);

@@ -142,7 +142,7 @@ struct q9_data {
 
   std::string udf =
     R"***(
-  void calculate_price(double * amount, double discount, double extended_price, double supply_cost, double quantity){
+  __device__ void calculate_price(double * amount, double discount, double extended_price, double supply_cost, double quantity){
     *amount = extended_price * (1 - discount) - supply_cost * quantity;
   }
   )***";

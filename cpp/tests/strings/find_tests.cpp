@@ -9,11 +9,13 @@
 #include <cudf_test/iterator_utilities.hpp>
 
 #include <cudf/column/column_factories.hpp>
+#include <cudf/copying.hpp>
 #include <cudf/scalar/scalar.hpp>
 #include <cudf/strings/attributes.hpp>
 #include <cudf/strings/find.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 
+#include <string>
 #include <vector>
 
 struct StringsFindTest : public cudf::test::BaseFixture {};
@@ -196,6 +198,35 @@ TEST_F(StringsFindTest, Contains)
       {0, 1, 0, 0, 1, 0, 0, 1}, {true, true, false, true, true, true, true, true});
     auto results = cudf::strings::contains(strings_view, cudf::strings_column_view(targets));
     CUDF_TEST_EXPECT_COLUMNS_EQUAL(*results, expected);
+  }
+}
+
+TEST_F(StringsFindTest, ContainsShortTargetBoundaries)
+{
+  std::vector<std::string> const targets{"!", "é", "猫", "🍎", std::string{"a\0b", 3}};
+  for (auto const& target : targets) {
+    SCOPED_TRACE(target);
+    // Split one potential match across rows, then test every alignment in short strings.
+    std::vector<std::string> rows{"skip", "", "1234567a", std::string{"\0b", 2}, "null"};
+    for (std::size_t length = 0; length <= 24; ++length) {
+      rows.emplace_back(length, 'x');
+      for (std::size_t pos = 0; pos + target.size() <= length; ++pos) {
+        rows.push_back(std::string(pos, 'x') + target +
+                       std::string(length - pos - target.size(), 'x'));
+      }
+    }
+    auto const input = cudf::test::strings_column_wrapper(
+      rows.begin(), rows.end(), cudf::test::iterators::null_at(4));
+    auto const view = cudf::strings_column_view(
+      cudf::slice(input, {1, static_cast<cudf::size_type>(rows.size())}).front());
+    std::vector<bool> matches;
+    for (std::size_t i = 1; i < rows.size(); ++i) {
+      matches.push_back(rows[i].find(target) != std::string::npos);
+    }
+    auto const expected = cudf::test::fixed_width_column_wrapper<bool>(
+      matches.begin(), matches.end(), cudf::test::iterators::null_at(3));
+    auto const result = cudf::strings::contains(view, cudf::string_scalar(target));
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(*result, expected);
   }
 }
 

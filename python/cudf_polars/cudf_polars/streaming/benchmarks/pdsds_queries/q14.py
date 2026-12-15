@@ -10,7 +10,11 @@ from typing import TYPE_CHECKING
 import polars as pl
 
 from cudf_polars.streaming.benchmarks.pdsds_parameters import load_parameters
-from cudf_polars.streaming.benchmarks.utils import QueryResult, get_data
+from cudf_polars.streaming.benchmarks.utils import (
+    QueryResult,
+    get_data,
+    group_by_rollup,
+)
 
 if TYPE_CHECKING:
     from cudf_polars.streaming.benchmarks.utils import RunConfig
@@ -278,44 +282,6 @@ def build_average_sales(  # noqa: D103
     )
 
 
-def rollup_level(y: pl.LazyFrame, group_cols: list[str]) -> pl.LazyFrame:  # noqa: D103
-    if group_cols:
-        lf = y.group_by(group_cols).agg(
-            [
-                pl.col("sales").sum().alias("sum_sales"),
-                pl.col("number_sales").sum().alias("sum_number_sales"),
-            ]
-        )
-    else:
-        lf = y.select(
-            [
-                pl.col("sales").sum().alias("sum_sales"),
-                pl.col("number_sales").sum().alias("sum_number_sales"),
-            ]
-        )
-
-    cols = {
-        "channel": pl.Utf8,
-        "i_brand_id": pl.Int64,
-        "i_class_id": pl.Int64,
-        "i_category_id": pl.Int64,
-    }
-    missing = [c for c in cols if c not in group_cols]
-    if missing:
-        lf = lf.with_columns([pl.lit(None, dtype=cols[c]).alias(c) for c in missing])
-
-    return lf.select(
-        [
-            "channel",
-            "i_brand_id",
-            "i_class_id",
-            "i_category_id",
-            "sum_sales",
-            "sum_number_sales",
-        ]
-    )
-
-
 def polars_impl(run_config: RunConfig) -> QueryResult:
     """Query 14."""
     params = load_parameters(
@@ -416,20 +382,20 @@ def polars_impl(run_config: RunConfig) -> QueryResult:
         )
     )
 
-    level1 = rollup_level(y, ["channel", "i_brand_id", "i_class_id", "i_category_id"])
-    level2 = rollup_level(y, ["channel", "i_brand_id", "i_class_id"])
-    level3 = rollup_level(y, ["channel", "i_brand_id"])
-    level4 = rollup_level(y, ["channel"])
-    level5 = rollup_level(y, [])
+    keys = ["channel", "i_brand_id", "i_class_id", "i_category_id"]
+    rollup = group_by_rollup(
+        y,
+        keys,
+        sum_sales=pl.col("sales").sum(),
+        sum_number_sales=pl.col("number_sales").sum(),
+    )
 
     return QueryResult(
         frame=(
-            pl.concat([level1, level2, level3, level4, level5])
-            .sort(
+            rollup.sort(
                 ["channel", "i_brand_id", "i_class_id", "i_category_id"],
                 nulls_last=False,
-            )
-            .limit(100)
+            ).limit(100)
         ),
         sort_by=[
             ("channel", False),

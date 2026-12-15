@@ -19,6 +19,7 @@
 #include <cudf/utilities/span.hpp>
 
 #include <rmm/cuda_stream_view.hpp>
+#include <rmm/device_scalar.hpp>
 #include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
 
@@ -26,6 +27,8 @@
 #include <cuda/functional>
 #include <cuda/iterator>
 #include <cuda/std/utility>
+#include <thrust/copy.h>
+#include <thrust/count.h>
 #include <thrust/for_each.h>
 #include <thrust/gather.h>
 #include <thrust/iterator/permutation_iterator.h>
@@ -33,6 +36,13 @@
 #include <thrust/reduce.h>
 #include <thrust/transform.h>
 #include <thrust/unique.h>
+
+#include <algorithm>
+#include <limits>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
 
 namespace cudf::io::json::detail {
 
@@ -504,13 +514,182 @@ std::pair<std::unique_ptr<column>, std::vector<column_name_info>> device_json_co
   }
 }
 
-table_with_metadata device_parse_nested_json(device_span<SymbolT const> d_input,
-                                             cudf::io::json_reader_options const& options,
-                                             rmm::cuda_stream_view stream,
-                                             rmm::device_async_resource_ref mr)
-{
-  CUDF_FUNC_RANGE();
+namespace {
 
+// Recognize only canonical JSON numbers. The normal column conversion still handles
+// inference, NA values and numeric range checks.
+__host__ __device__ bool consume_number(char const*& p, char const* end)
+{
+  auto digits = [&] {
+    auto const begin = p;
+    while (p != end && *p >= '0' && *p <= '9') { ++p; }
+    return p != begin;
+  };
+  if (p != end && *p == '-') { ++p; }
+  if (p != end && *p == '0') {
+    ++p;
+  } else if (!digits()) {
+    return false;
+  }
+  if (p != end && *p == '.') {
+    ++p;
+    if (!digits()) { return false; }
+  }
+  if (p != end && (*p == 'e' || *p == 'E')) {
+    ++p;
+    if (p != end && (*p == '+' || *p == '-')) { ++p; }
+    if (!digits()) { return false; }
+  }
+  return true;
+}
+
+struct numeric_field {
+  char const* prefix;  // Includes the opening brace or comma, quoted key and colon.
+  size_type prefix_size;
+  size_type* offsets;
+  size_type* lengths;
+};
+
+// Compact JSON lines with the same fields in every object need no token or node tree.
+// Probe a bounded prefix for a possible layout, then verify every byte of every record
+// while filling the same field ranges the general tree traversal would have produced.
+std::optional<device_json_column> try_numeric_records(device_span<char const> input,
+                                                      json_reader_options const& options,
+                                                      rmm::cuda_stream_view stream,
+                                                      rmm::device_async_resource_ref mr)
+{
+  if (!options.is_enabled_lines() || options.get_delimiter() != '\n' ||
+      options.is_enabled_prune_columns() || options.is_enabled_experimental() ||
+      options.is_strict_validation() || options.recovery_mode() != json_recovery_mode_t::FAIL ||
+      options.is_enabled_mixed_types_as_string() || input.size() < 2 ||
+      input.size() > std::numeric_limits<size_type>::max()) {
+    return std::nullopt;
+  }
+
+  // The tree builder resolves nested schema conflicts and column pruning. Limit
+  // this path to inference or positional leaf types, retaining the normal converters.
+  auto const* types = std::get_if<std::vector<data_type>>(&options.get_dtypes());
+  if (!types || std::any_of(types->begin(), types->end(), [](auto type) {
+        return type.id() == type_id::STRUCT || type.id() == type_id::LIST;
+      })) {
+    return std::nullopt;
+  }
+
+  constexpr std::size_t probe_bytes = 4096;
+  auto const probe =
+    cudf::detail::make_host_vector(input.first(std::min(probe_bytes, input.size())), stream);
+  auto const end = std::find(probe.begin(), probe.end(), '\n');
+  if (end == probe.end() || probe.front() != '{') { return std::nullopt; }
+
+  device_json_column object(stream, mr);
+  object.type = json_col_t::StructColumn;
+  std::vector<numeric_field> fields;
+  auto const line_end       = probe.data() + std::distance(probe.begin(), end);
+  auto p                    = probe.data();
+  std::size_t min_row_bytes = 2;  // Closing brace and newline.
+  do {
+    auto const prefix = p++;
+    if (p == line_end || *p++ != '"') { return std::nullopt; }
+    auto const name = p;
+    while (p != line_end && *p != '"') {
+      if (*p < ' ' || *p > '~' || *p == '\\') { return std::nullopt; }
+      ++p;
+    }
+    if (line_end - p < 2 || p[1] != ':' || name == p) { return std::nullopt; }
+    std::string key(name, p);
+    if (!object.child_columns.try_emplace(key, stream, mr).second) { return std::nullopt; }
+    object.column_order.push_back(std::move(key));
+    p += 2;
+    auto const bytes = static_cast<size_type>(p - prefix);
+    fields.push_back({input.data() + (prefix - probe.data()), bytes, nullptr, nullptr});
+    min_row_bytes += bytes + 1;
+    if (!consume_number(p, line_end)) { return std::nullopt; }
+  } while (p != line_end && *p == ',');
+  if (line_end - p != 1 || *p != '}') { return std::nullopt; }
+
+  // The reader may have appended a second newline to an already terminated source.
+  auto const tail = cudf::detail::make_host_vector(input.last(2), stream);
+  if (tail.back() != '\n') { return std::nullopt; }
+  if (tail.front() == '\n') { input = input.first(input.size() - 1); }
+  auto const rows =
+    thrust::count(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                  input.begin(),
+                  input.end(),
+                  '\n');
+  // Avoid oversized speculative allocations if later records are much shorter.
+  if (rows == 0 || static_cast<std::size_t>(rows) > input.size() / min_row_bytes) {
+    return std::nullopt;
+  }
+  rmm::device_uvector<size_type> ends(rows, stream);
+  auto const begin = cuda::counting_iterator<size_type>{0};
+  thrust::copy_if(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+                  begin,
+                  begin + input.size(),
+                  input.begin(),
+                  ends.begin(),
+                  [] __device__(char c) { return c == '\n'; });
+
+  object.num_rows = static_cast<size_type>(rows);
+  for (std::size_t i = 0; i < fields.size(); ++i) {
+    auto& column    = object.child_columns.at(object.column_order[i]);
+    column.type     = json_col_t::StringColumn;
+    column.num_rows = object.num_rows;
+    column.string_offsets.resize(rows, stream);
+    column.string_lengths.resize(rows, stream);
+    fields[i].offsets = column.string_offsets.data();
+    fields[i].lengths = column.string_lengths.data();
+  }
+
+  auto d_fields = cudf::detail::make_device_uvector_async(
+    fields, stream, cudf::get_current_device_resource_ref());
+  rmm::device_scalar<int32_t> failed(0, stream);
+  thrust::for_each_n(
+    rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+    begin,
+    rows,
+    [data   = input.data(),
+     ends   = ends.data(),
+     fields = d_fields.data(),
+     count  = fields.size(),
+     error  = failed.data()] __device__(size_type row) {
+      auto p         = row == 0 ? data : data + ends[row - 1] + 1;
+      auto const end = data + ends[row];
+      auto matches   = [&] {
+        for (std::size_t i = 0; i < count; ++i) {
+          auto const& field = fields[i];
+          if (end - p <= field.prefix_size) { return false; }
+          for (size_type j = 0; j < field.prefix_size; ++j) {
+            if (*p++ != field.prefix[j]) { return false; }
+          }
+          auto const value = p;
+          if (!consume_number(p, end)) { return false; }
+          field.offsets[row] = static_cast<size_type>(value - data);
+          field.lengths[row] = static_cast<size_type>(p - value);
+        }
+        return end - p == 1 && *p == '}';
+      };
+      if (!matches()) {
+        cuda::atomic_ref<int32_t, cuda::thread_scope_device> flag{*error};
+        if (!flag.load(cuda::std::memory_order_relaxed)) {
+          flag.store(1, cuda::std::memory_order_relaxed);
+        }
+      }
+    });
+  if (failed.value(stream)) { return std::nullopt; }
+
+  for (auto& [name, column] : object.child_columns) {
+    column.validity =
+      cudf::detail::create_null_mask(column.num_rows, mask_state::ALL_VALID, stream, mr);
+  }
+  return object;
+}
+
+bool parse_nested_records(device_span<SymbolT const> d_input,
+                          json_reader_options const& options,
+                          device_json_column& root_column,
+                          rmm::cuda_stream_view stream,
+                          rmm::device_async_resource_ref mr)
+{
   auto gpu_tree = [&]() {
     // Parse the JSON and get the token stream
     const auto [tokens_gpu, token_indices_gpu] =
@@ -551,7 +730,6 @@ table_with_metadata device_parse_nested_json(device_span<SymbolT const> d_input,
                                   stream,
                                   cudf::get_current_device_resource_ref());
 
-  device_json_column root_column(stream, mr);
   root_column.type = json_col_t::ListColumn;
   root_column.child_offsets.resize(2, stream);
   thrust::fill(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
@@ -569,6 +747,27 @@ table_with_metadata device_parse_nested_json(device_span<SymbolT const> d_input,
                           options,
                           stream,
                           mr);
+
+  return is_array_of_arrays;
+}
+
+}  // namespace
+
+table_with_metadata device_parse_nested_json(device_span<SymbolT const> d_input,
+                                             cudf::io::json_reader_options const& options,
+                                             rmm::cuda_stream_view stream,
+                                             rmm::device_async_resource_ref mr)
+{
+  CUDF_FUNC_RANGE();
+
+  device_json_column root_column(stream, mr);
+  bool is_array_of_arrays = false;
+  if (auto object = try_numeric_records(d_input, options, stream, mr)) {
+    root_column.type = json_col_t::ListColumn;
+    root_column.child_columns.emplace("element", std::move(*object));
+  } else {
+    is_array_of_arrays = parse_nested_records(d_input, options, root_column, stream, mr);
+  }
 
   // data_root refers to the root column of the data represented by the given JSON string
   auto& data_root =

@@ -42,7 +42,7 @@ namespace detail {
 template <typename Result, typename Input>
 CUDF_HOST_DEVICE inline Result quantile_value_cast(Input input)
 {
-#if defined(__gfx938__) && defined(__HIP_DEVICE_COMPILE__)
+#if (defined(__gfx936__) || defined(__gfx938__)) && defined(__HIP_DEVICE_COMPILE__)
   if constexpr (cuda::std::is_same_v<Input, __int128_t> && cuda::std::is_floating_point_v<Result>) {
     return convert_to_floating<Result>(input);
   } else if constexpr (cuda::std::is_same_v<Result, __int128_t> && cuda::std::is_floating_point_v<Input>) {

@@ -147,6 +147,32 @@ TEST_F(JsonWriterTest, ErrorCases)
                cudf::logic_error);
 }
 
+TEST_F(JsonWriterTest, OmitNullFieldsAndSeparators)
+{
+  using ints = cudf::test::fixed_width_column_wrapper<int>;
+  ints a{{1, 2, 3}, {false, true, false}};
+  ints b{{4, 5, 6}, {false, false, true}};
+  ints c{{7, 8, 9}, {false, true, false}};
+  cudf::table_view const table{{a, b, c}};
+  std::vector<char> output;
+  auto opts = cudf::io::json_writer_options::builder(cudf::io::sink_info{&output}, table)
+                .metadata(cudf::io::table_metadata{{{"a"}, {"b"}, {"c"}}})
+                .include_nulls(false)
+                .lines(true)
+                .build();
+  run_test(opts, R"({}
+{"a":2,"c":8}
+{"b":6}
+)");
+  output.clear();
+  opts.enable_include_nulls(true);
+  opts.set_na_rep("-1");
+  run_test(opts, R"({"a":-1,"b":-1,"c":-1}
+{"a":2,"b":-1,"c":8}
+{"a":-1,"b":6,"c":-1}
+)");
+}
+
 TEST_P(JsonCompressedWriterTest, PlainTable)
 {
   cudf::io::compression_type const comptype = GetParam();

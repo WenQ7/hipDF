@@ -10,6 +10,7 @@
 #include <cudf_test/iterator_utilities.hpp>
 #include <cudf_test/table_utilities.hpp>
 
+#include <cudf/copying.hpp>
 #include <cudf/io/parquet.hpp>
 
 // Base test fixture for chunked writer tests
@@ -56,6 +57,34 @@ TEST_F(ParquetChunkedWriterTest, SimpleTable)
   auto result = cudf::io::read_parquet(read_opts);
 
   CUDF_TEST_EXPECT_TABLES_EQUAL(*result.tbl, *full_table);
+}
+
+TEST_F(ParquetChunkedWriterTest, PartitionedHostBuffers)
+{
+  auto const first  = create_random_fixed_table<int>(4, 8192, true);
+  auto const second = create_random_fixed_table<int>(4, 16384, true);
+  std::vector<char> left;
+  std::vector<char> right;
+  right.reserve(1024);
+  auto const sinks = cudf::io::sink_info{std::vector<std::vector<char>*>{&left, &right}};
+  cudf::io::chunked_parquet_writer_options options =
+    cudf::io::chunked_parquet_writer_options::builder(sinks).row_group_size_rows(2048);
+  cudf::io::chunked_parquet_writer writer(options);
+  writer.write(*first, {{0, 3072}, {3072, 5120}});
+  writer.write(*second, {{0, 12288}, {12288, 4096}});
+  writer.close();
+
+  auto const a = cudf::slice(first->view(), {0, 3072, 3072, 8192});
+  auto const b = cudf::slice(second->view(), {0, 12288, 12288, 16384});
+  auto const check = [&](std::vector<char> const& bytes, size_t partition) {
+    auto const source =
+      cudf::io::source_info{cudf::host_span<char const>{bytes.data(), bytes.size()}};
+    auto const result = cudf::io::read_parquet(cudf::io::parquet_reader_options::builder(source).build());
+    auto const expected = cudf::concatenate(std::vector<table_view>{a[partition], b[partition]});
+    CUDF_TEST_EXPECT_TABLES_EQUAL(*result.tbl, *expected);
+  };
+  check(left, 0);
+  check(right, 1);
 }
 
 TEST_F(ParquetChunkedWriterTest, LargeTables)

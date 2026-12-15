@@ -7,6 +7,7 @@ package ai.rapids.cudf.nvcomp;
 
 import ai.rapids.cudf.*;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,8 +30,18 @@ public class NvcompTest {
 
   @Test
   void testBatchedZstdRoundTripAsync() {
+    Assumptions.assumeTrue(NvcompJni.isBatchedZstdAvailable(), "Batched Zstandard unavailable");
     testBatchedRoundTripAsync(new BatchedZstdCompressor(chunkSize, targetIntermediteSize),
         new BatchedZstdDecompressor(chunkSize));
+  }
+
+  @Test
+  void testBatchedZstdUnavailable() {
+    Assumptions.assumeFalse(NvcompJni.isBatchedZstdAvailable());
+    Assertions.assertThrows(UnsupportedOperationException.class,
+        () -> new BatchedZstdCompressor(chunkSize, targetIntermediteSize));
+    Assertions.assertThrows(UnsupportedOperationException.class,
+        () -> NvcompJni.batchedZstdDecompressGetTempSize(1, chunkSize, chunkSize));
   }
 
   void testBatchedRoundTripAsync(BatchedCompressor comp, BatchedDecompressor decomp) {

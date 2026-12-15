@@ -29,6 +29,7 @@
 
 #include "gpuinflate.hpp"
 #include "io/utilities/block_utils.cuh"
+#include "snappy.cuh"
 
 #include <cudf/detail/utilities/cuda.cuh>
 #include <cudf/detail/utilities/grid_1d.cuh>
@@ -39,17 +40,68 @@
 #include <hipcub/hipcub.hpp>
 
 namespace cudf::io::detail {
-constexpr int log2_batch_count = 2;  // 1..5
-#if defined(__HIP_PLATFORM_AMD__) && !defined(CUDF_USE_WARPSIZE_32)
-// TODO(HIP/AMD): fine-tune these parameters, need a size of 10 here so that
-// with warp_size=64, enough bytes are getting prefetched for WARP0 (decode_symbols)
-constexpr int log2_prefetch_size = 10;  // Must be at least LOG2_BATCH_SIZE+3
-/// 4 batches of 32 symbols
-constexpr int log2_batch_size  =  6;
+#ifdef __HIP_PLATFORM_AMD__
+namespace {
+
+template <int block_size>
+CUDF_KERNEL void __launch_bounds__(block_size)
+  unsnap_wave_kernel(device_span<device_span<uint8_t const> const> inputs,
+                     device_span<device_span<uint8_t> const> outputs,
+                     device_span<codec_exec_result> results)
+{
+  constexpr auto wave_size = cudf::detail::warp_size;
+  auto const chunk         = cudf::detail::grid_1d::global_thread_id() / wave_size;
+  if (chunk >= inputs.size()) { return; }
+
+  auto const lane = threadIdx.x % wave_size;
+  if (lane == 0) { results[chunk] = {0, codec_status::FAILURE}; }
+  if (inputs[chunk].empty()) { return; }
+  auto cur       = inputs[chunk].data();
+  auto const end = cur + inputs[chunk].size();
+  auto const dst = outputs[chunk];
+  uint32_t length;
+  if (!read_snappy_length(cur, end, length) || length > dst.size()) { return; }
+
+  uint32_t produced = 0;
+  while (cur != end) {
+    auto const [count, distance] = read_snappy_symbol(cur, end);
+    if (count == 0 || count > length - produced || distance > produced) { return; }
+    if (distance == 0) {
+      for (size_t i = lane; i < count; i += wave_size) {
+        dst[produced + i] = cur[i];
+      }
+      cur += count;
+    } else {
+      // Read the already-written bytes, including when the copy overlaps its source.
+      for (auto i = lane; i < count; i += wave_size) {
+        auto const source = i < distance ? i : i % distance;
+        dst[produced + i] = dst[produced - distance + source];
+      }
+    }
+    __syncwarp();
+    produced += count;
+  }
+  if (lane == 0 && produced == length) { results[chunk] = {length, codec_status::SUCCESS}; }
+}
+
+}  // namespace
+
+void gpu_unsnap(device_span<device_span<uint8_t const> const> inputs,
+                device_span<device_span<uint8_t> const> outputs,
+                device_span<codec_exec_result> results,
+                rmm::cuda_stream_view stream)
+{
+  if (inputs.empty()) { return; }
+  constexpr auto block_size       = 256;
+  constexpr auto chunks_per_block = block_size / cudf::detail::warp_size;
+  auto const blocks =
+    cudf::util::div_rounding_up_safe<size_t>(inputs.size(), chunks_per_block);
+  unsnap_wave_kernel<block_size><<<blocks, block_size, 0, stream.value()>>>(inputs, outputs, results);
+}
 #else
+constexpr int log2_batch_count = 2;  // 1..5
 constexpr int log2_prefetch_size = 9;  // Must be at least LOG2_BATCH_SIZE+3
 constexpr int log2_batch_size  =  5;
-#endif
 
 constexpr int32_t batch_size    = (1 << log2_batch_size);
 constexpr int32_t batch_count   = (1 << log2_batch_count);
@@ -764,6 +816,7 @@ void gpu_unsnap(device_span<device_span<uint8_t const> const> inputs,
   unsnap_kernel_no_racecheck<4 * cudf::detail::warp_size>
     <<<dim_grid, dim_block, 0, stream.value()>>>(inputs, outputs, results);
 }
+#endif
 
 __global__ void get_snappy_uncompressed_size_kernel(
   device_span<device_span<uint8_t const> const> inputs, device_span<size_t> uncompressed_sizes)

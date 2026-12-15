@@ -34,6 +34,7 @@
 #include <cudf_test/testing_main.hpp>
 
 #include <cudf/io/types.hpp>
+#include <cudf/nvcomp.h>
 #include <cudf/utilities/default_stream.hpp>
 
 #include <rmm/device_buffer.hpp>
@@ -339,6 +340,97 @@ TEST_P(SnappyDecompressTest, MalformedOffsetZeroAfterLiteral)
   EXPECT_THROW(Decompress(GetParam(), {compressed.data(), compressed.size()}, 100),
                cudf::logic_error);
 }
+
+#ifdef CUDF_HIPCOMP_LEGACY_22
+struct SnappyBatchedDecompressionTest : testing::TestWithParam<bool> {};
+
+TEST_P(SnappyBatchedDecompressionTest, MixedValidAndInvalidChunks)
+{
+  // A valid stream uses a literal and each of the three copy forms.
+  std::vector<std::vector<uint8_t>> compressed{
+    {10, 0, 'a', 1, 1, 6, 1, 0, 11, 1, 0, 0, 0},  // output "aaaaaaaaaa"
+    {4, 1, 0},                                   // copy offset is zero
+    {5, 0, 'a', 1, 2},                           // copy offset exceeds available history
+    {4, 12, 'a', 'b', 'c'},                      // literal is truncated
+    {5, 0, 'a', 1},                              // copy is truncated
+    {1, 0, 'a', 0, 'b'},                         // trailing token after complete output
+    {0x80},                                      // unterminated length
+  };
+  // Put a malformed copy after enough valid symbols to cross several validation windows.
+  std::vector<uint8_t> copy_run{0x91, 0x08, 0, 'b'};  // 1041 decoded bytes.
+  for (int i = 0; i < 260; ++i) {
+    copy_run.push_back(1);
+    copy_run.push_back(1);
+  }
+  copy_run.back() = 0;
+  compressed.push_back(copy_run);
+  copy_run.back() = 1;
+  compressed.push_back(copy_run);
+  compressed.push_back({0});  // Valid zero-length block.
+
+  constexpr size_t copy_run_size = 1041;
+  constexpr size_t capacity      = 1048;  // Keep each output aligned for hipCOMP.
+  auto const stream         = cudf::get_default_stream();
+  auto const chunks         = compressed.size();
+  std::vector<rmm::device_buffer> data;
+  rmm::device_uvector<uint8_t> output(chunks * capacity, stream);
+  cudf::detail::hostdevice_vector<device_span<uint8_t const>> inputs(chunks, stream);
+  cudf::detail::hostdevice_vector<device_span<uint8_t>> outputs(chunks, stream);
+  cudf::detail::hostdevice_vector<codec_exec_result> results(chunks, stream);
+  for (size_t i = 0; i < chunks; ++i) {
+    auto const& bytes = compressed[i];
+    data.emplace_back(bytes.data(), bytes.size(), stream);
+    inputs[i]  = {static_cast<uint8_t const*>(data.back().data()), bytes.size()};
+    outputs[i] = {output.data() + i * capacity, capacity};
+    results[i] = {0, codec_status::FAILURE};
+  }
+  inputs.host_to_device_async(stream);
+  outputs.host_to_device_async(stream);
+  results.host_to_device_async(stream);
+
+  if (GetParam()) {
+    nvcomp::batched_decompress(nvcomp::compression_type::SNAPPY,
+                              inputs,
+                              outputs,
+                              results,
+                              capacity,
+                              chunks * capacity,
+                              stream);
+  } else {
+    cudf::io::detail::gpu_unsnap(inputs, outputs, results, stream);
+  }
+  results.device_to_host(stream);
+  EXPECT_EQ(results[0].status, codec_status::SUCCESS);
+  EXPECT_EQ(results[0].bytes_written, 10);
+  EXPECT_EQ(results[chunks - 2].status, codec_status::SUCCESS);
+  EXPECT_EQ(results[chunks - 2].bytes_written, copy_run_size);
+  EXPECT_EQ(results[chunks - 1].status, codec_status::SUCCESS);
+  EXPECT_EQ(results[chunks - 1].bytes_written, 0);
+  for (size_t i = 1; i + 2 < chunks; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(results[i].status, codec_status::FAILURE);
+    EXPECT_EQ(results[i].bytes_written, 0);
+  }
+  std::vector<uint8_t> actual(10);
+  std::vector<uint8_t> long_output(copy_run_size);
+  CUDF_CUDA_TRY(cudaMemcpyAsync(
+    actual.data(), output.data(), actual.size(), cudaMemcpyDeviceToHost, stream.value()));
+  CUDF_CUDA_TRY(cudaMemcpyAsync(long_output.data(),
+                               output.data() + (chunks - 2) * capacity,
+                               long_output.size(),
+                               cudaMemcpyDeviceToHost,
+                               stream.value()));
+  stream.synchronize();
+  EXPECT_EQ(actual, std::vector<uint8_t>(10, 'a'));
+  EXPECT_EQ(long_output, std::vector<uint8_t>(copy_run_size, 'b'));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+  DeviceSnappy,
+  SnappyBatchedDecompressionTest,
+  testing::Bool(),
+  [](testing::TestParamInfo<bool> const& info) { return info.param ? "Hipcomp" : "Native"; });
+#endif
 
 INSTANTIATE_TEST_CASE_P(
   BrotliDecompressTest,

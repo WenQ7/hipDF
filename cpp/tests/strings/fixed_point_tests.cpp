@@ -255,13 +255,48 @@ TEST_F(StringsConvertTest, FromToFixedPointError)
   EXPECT_THROW(cudf::strings::is_fixed_point(strings_view, dtype), cudf::logic_error);
 }
 
+TEST_F(StringsConvertTest, SignedFixedPointLimits)
+{
+  auto const check = [](cudf::type_id id,
+                        char const* min,
+                        char const* below,
+                        char const* max,
+                        char const* above) {
+    cudf::test::strings_column_wrapper input{min, below, max, above, "1e4294967296", "1e+"};
+    cudf::test::fixed_width_column_wrapper<bool> expected{true, false, true, false, false, false};
+    auto const result =
+      cudf::strings::is_fixed_point(cudf::strings_column_view(input), cudf::data_type{id});
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result->view());
+  };
+  check(cudf::type_id::DECIMAL32, "-2147483648", "-2147483649", "2147483647", "2147483648");
+  check(cudf::type_id::DECIMAL64, "-9223372036854775808", "-9223372036854775809",
+        "9223372036854775807", "9223372036854775808");
+  check(cudf::type_id::DECIMAL128, "-170141183460469231731687303715884105728",
+        "-170141183460469231731687303715884105729", "170141183460469231731687303715884105727",
+        "170141183460469231731687303715884105728");
+
+  cudf::test::strings_column_wrapper input{"-21474836.48", "2147483648e-2", "-2147483648e-2"};
+  cudf::test::fixed_width_column_wrapper<bool> expected{true, false, true};
+  auto const result = cudf::strings::is_fixed_point(
+    cudf::strings_column_view(input),
+    cudf::data_type{cudf::type_id::DECIMAL32, numeric::scale_type{-2}});
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result->view());
+}
+
 TEST_F(StringsConvertTest, IsFixedPoint)
 {
   cudf::test::strings_column_wrapper strings(
     {"1234", "+876", "543.2", "-00.120", "1E34", "1.0.02", "", "-0.0"});
-  auto results        = cudf::strings::is_fixed_point(cudf::strings_column_view(strings));
-  auto const expected = cudf::test::fixed_width_column_wrapper<bool>(
+  // 1E34 fits DECIMAL128 but exceeds DECIMAL64 and DECIMAL32 at these scales.
+  auto results = cudf::strings::is_fixed_point(
+    cudf::strings_column_view(strings), cudf::data_type{cudf::type_id::DECIMAL128});
+  auto const wide_expected = cudf::test::fixed_width_column_wrapper<bool>(
     {true, true, true, true, true, false, false, true});
+  CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*results, wide_expected);
+
+  results = cudf::strings::is_fixed_point(cudf::strings_column_view(strings));
+  auto const expected = cudf::test::fixed_width_column_wrapper<bool>(
+    {true, true, true, true, false, false, false, true});
   CUDF_TEST_EXPECT_COLUMNS_EQUIVALENT(*results, expected);
 
   results = cudf::strings::is_fixed_point(

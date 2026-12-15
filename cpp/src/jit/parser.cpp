@@ -24,6 +24,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "jit/format.hpp"
 #include "parser.hpp"
 
 #include <cudf/utilities/error.hpp>
@@ -31,7 +32,6 @@
 #include <cuda/iterator>
 
 #include <algorithm>
-#include <format>
 #include <numeric>
 #include <set>
 #include <string>
@@ -250,11 +250,11 @@ std::string ptx_parser::parse_instruction(std::string const& src)
 
         // there's no 8-bit register size constraint in PTX, so we widen the argument to 16-bits
         if (get_register_size(register_type) == 8) {
-          suffix = std::format(
+          suffix = cudf::jit::format(
             ": : \"{}\"( static_cast<short>( {} ) )", constraint, remove_nonalphanumeric(piece));
         } else {
           // normal case
-          suffix = std::format(": : \"{}\"( *reinterpret_cast<{} *>(&{}) )",
+          suffix = cudf::jit::format(": : \"{}\"( *reinterpret_cast<{} *>(&{}) )",
                                constraint,
                                cpp_typename,
                                remove_nonalphanumeric(piece));

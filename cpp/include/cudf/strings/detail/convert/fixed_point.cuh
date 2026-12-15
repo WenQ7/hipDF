@@ -101,9 +101,11 @@ __device__ cuda::std::optional<int32_t> parse_exponent(char const* iter, char co
       break;
     }
 
-    uint32_t exp_check = static_cast<uint32_t>(exp_ten * 10) + static_cast<uint32_t>(ch - '0');
-    if (check_only && (exp_check > exponent_max)) { return cuda::std::nullopt; }  // check overflow
-    exp_ten = static_cast<int32_t>(exp_check);
+    auto const digit = static_cast<uint32_t>(ch - '0');
+    if (check_only && static_cast<uint32_t>(exp_ten) > (exponent_max - digit) / 10) {
+      return cuda::std::nullopt;
+    }
+    exp_ten = static_cast<int32_t>(static_cast<uint32_t>(exp_ten) * 10 + digit);
   }
 
   return exp_ten * exp_sign;

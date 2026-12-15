@@ -22,200 +22,118 @@
     SOFTWARE.
 -->
 
-# <div align="left">&nbsp;hipDF - GPU DataFrames on AMD GPUs</div>
-
-***
-> [!NOTE]
-> This README is derived from the original RAPIDSAI project's README. More care is necessary to remove/modify parts that are only applicable to the original version.
-
-> [!NOTE]
-> This ROCm&trade; port is derived work based on the NVIDIA RAPIDS&reg; cuDF project (**version 26.06**). It aims to
-follow the latter's directory structure and API naming as closely as possible to minimize porting friction for users that are interested in using both projects.
-
-## Resources
-
-- [hipDF documentation](https://rocm.docs.amd.com/projects/hipDF/en/latest/)
-- [AMD Data Science documentation](https://rocm.docs.amd.com/projects/rocm-ds/en/latest/)
-
-RAPIDS resources:
-
-<!--
-- [Try cudf.pandas now](https://nvda.ws/rapids-cudf): Explore `cudf.pandas` on a free GPU enabled instance on Google Colab!
-- [Install](https://docs.rapids.ai/install): Instructions for installing cuDF and other [RAPIDS](https://rapids.ai) libraries.
--->
-- [cudf (Python) documentation](https://docs.rapids.ai/api/cudf/stable/)
-- [libcudf (C++/CUDA) documentation](https://docs.rapids.ai/api/libcudf/stable/)
-- [RAPIDS Community](https://rapids.ai/learn-more/#get-involved): Get help, contribute, and collaborate.
+# hipDF-das
 
 ## Overview
 
-Built based on the [Apache Arrow](http://arrow.apache.org/) columnar memory format, hipDF is a GPU DataFrame library for loading, joining, aggregating, filtering, and otherwise manipulating data.
+hipDF-das is a DataFrame library for Hygon HCUs based on AMD hipDF. It uses the
+Apache Arrow columnar format to filter rows, group and aggregate data, join
+tables, and sort columns on the HCU. It can read and write CSV, JSON, Parquet,
+and ORC files.
 
-hipDF provides a pandas-like API that will be familiar to data engineers & data scientists, so they can use it to easily accelerate their workflows without going into the details of HIP programming.
+- [libcudf](cpp/include/cudf) provides the C++ data structures and algorithms.
+- [pylibcudf](python/pylibcudf) exposes the C++ library to Python through Cython.
+- [hipdf](python/cudf/hipdf) exposes the pandas-like [cudf](python/cudf/cudf) API.
 
-hipDF is composed of multiple libraries including:
+## Upstream Project
 
-* [libcudf](https://docs.rapids.ai/api/cudf/stable/libcudf_docs/): A HIP C++ library with [Apache Arrow](https://arrow.apache.org/) compliant
-data structures and fundamental algorithms for tabular data.
-* [pylibcudf](https://docs.rapids.ai/api/cudf/stable/pylibcudf/): A Python library providing [Cython](https://cython.org/) bindings for libcudf.
-* [cudf](https://docs.rapids.ai/api/cudf/stable/user_guide/): A Python library providing
-    - A DataFrame library mirroring the [pandas](https://pandas.pydata.org/) API
-    - A zero-code change accelerator, [cudf.pandas](https://docs.rapids.ai/api/cudf/stable/cudf_pandas/), for existing pandas code.
-* [cudf-polars](https://docs.rapids.ai/api/cudf/stable/cudf_polars/): A Python library providing a GPU engine for [Polars](https://pola.rs/)
-* [dask-cudf](https://docs.rapids.ai/api/dask-cudf/stable/): A Python library providing a GPU backend for [Dask](https://www.dask.org/) DataFrames
+- The upstream repository is [AMD-Ecosystem/hipDF](https://github.com/AMD-Ecosystem/hipDF).
+- The baseline is commit [`2cc228cde4513e6df9768ca00610896136b53f17`](https://github.com/AMD-Ecosystem/hipDF/commit/2cc228cde4513e6df9768ca00610896136b53f17)
+  on `amd-develop`.
+- AMD hipDF is a HIP port of [NVIDIA RAPIDS cuDF](https://github.com/rapidsai/cudf).
+  See the [hipDF documentation](https://rocm.docs.amd.com/projects/hipDF/en/latest/)
+  for upstream API details.
 
-## Quick Start
+## HCU Adaptation
 
-> [!NOTE]
-> Currently, a docker image is not available for AMD GPUs.
+Modified by Hygon Information Technology Co., Ltd.
 
-## Installation
+- Supports AICC builds on Linux for `gfx936` and `gfx938` with DTK 26.10.
+- Uses [hipCollections-das](https://github.com/HYGON-AI/hipCollections-das)
+  for hash tables and sets used in joins and grouped aggregations.
+- Optimizes grouping, joins, sorting, filtering, string searches, and file I/O.
+  For example, a sum over a single group can use a whole-column reduction.
+- Adapts decimal conversions, runtime compilation, and memory allocation to DTK.
 
-> [!CAUTION]
-> Incompatibility notice: Mixing RAPIDS and AMD-DS packages/installations is not supported. To avoid conflicts, strictly separate and isolated environments must be maintained if it is required to install both RAPIDS and AMD-DS packages on the same system.
+## Build and Integration
 
-> [!NOTE]
-> We support only AMD GPUs. Use the RAPIDS package for NVIDIA GPUs.
+Use a Linux x86-64 DTK 26.10 development container with access to the HCU devices
+and the host's `/opt/hyhal` directory. The C++ build has been tested on Ubuntu
+22.04 with AICC, GCC 11.4, CMake 3.29, and Ninja. See the
+[HCU build guide](cpp/dtk-hcu.md) for the container command and prerequisites.
 
-### ROCm/GPU Requirements
+The first build downloads [pinned dependencies](cpp/scripts/dtk-hcu/dependencies.txt).
+If hipCollections-das requires authentication, configure Git read access inside
+the container or set `HIPCOLLECTIONS_SOURCE` to an existing checkout.
 
-* ROCm HIP SDK compilers version 7.2.1
-* GCC 14 toolchain or later (for building from source)
-* Build requirements: `rocthrust-dev`, `rocm-llvm-dev`, `hipcub` (Ubuntu)
-* Runtime requirements: `rocm-llvm-dev` (Ubuntu)
-* Officially supported architecture (gfx90a, gfx942, gfx950).
-* Ubuntu 24.04+
-* Python 3.10 or later
-
-<!-- NOTE: The upstream NVIDIA-only install instructions below are intentionally
-suppressed for hipDF. The cudf-cu13/cudf-cu12 PyPI wheels and the rapidsai conda
-channel are NVIDIA/CUDA-only and inapplicable to AMD GPUs. AMD users should use
-the AMD PyPI and source build instructions further below instead.
-
-### System Requirements
-
-Operating System, GPU driver, and supported CUDA version information can be found at the [RAPIDS Installation Guide](https://docs.rapids.ai/install/#system-req)
-
-### pip
-
-A stable release of each cudf library is available on PyPI. You will need to match the major version number of your installed CUDA version with a `-cu##` suffix when installing from PyPI.
-
-A development version of each library is available as a nightly release by including the `-i https://pypi.anaconda.org/rapidsai-wheels-nightly/simple` index.
+Choose the architecture that matches your device and run these commands from
+the repository root.
 
 ```bash
-# CUDA 13
-pip install libcudf-cu13
-pip install pylibcudf-cu13
-pip install cudf-cu13
-pip install cudf-polars-cu13
-pip install dask-cudf-cu13
-
-# CUDA 12
-pip install libcudf-cu12
-pip install pylibcudf-cu12
-pip install cudf-cu12
-pip install cudf-polars-cu12
-pip install dask-cudf-cu12
+arch=gfx938  # or gfx936
+bash cpp/build-hcu.sh "$arch"
+source "cpp/build/hcu-$arch/install/env.sh"
+hipdf-smoke
 ```
 
-### conda
-
-A stable release of each cudf library is available to be installed with the conda package manager by specifying the `-c rapidsai` channel.
-
-A development version of each library is available as a nightly release by specifying the `-c rapidsai-nightly` channel instead.
-
-```bash
-conda install -c rapidsai libcudf
-conda install -c rapidsai pylibcudf
-conda install -c rapidsai cudf
-conda install -c rapidsai cudf-polars
-conda install -c rapidsai dask-cudf
-```
-
-### source
-
-To install cuDF from source, please follow [the contribution guide](CONTRIBUTING.md#setting-up-your-build-environment) detailing
-how to setup the build environment.
--->
+The smoke test prints `hipDF sum(1..1000) = 500500`. Source `env.sh` again in
+each new shell to use the installed library and the `hipdf-cxx` compiler wrapper.
 
 ## Examples
 
-The following examples showcase reading a parquet file, dropping missing rows with a null value,
-and performing a groupby aggregation on the data.
+The [sample CSV](cpp/examples/basic/4stock_5day.csv) contains five trading days
+of prices for four companies. Both examples compute the mean closing price for
+each company. Run them from the repository root.
 
-### cudf
+### C++
 
-`import cudf` and the APIs are largely similar to pandas.
-
-```python
-import cudf
-
-df = cudf.read_parquet("data.parquet")
-df.dropna().groupby(["A", "B"]).mean()
-```
-
-### cudf.pandas
-
-With a Python file containing pandas code:
-
-```python
-import pandas as pd
-
-df = pd.read_parquet("data.parquet")
-df.dropna().groupby(["A", "B"]).mean()
-```
-
-Use cudf.pandas by invoking `python` with `-m cudf.pandas`
+After loading `env.sh`, compile and run the [CSV example](cpp/examples/basic/src/process_csv.cpp).
+The program reads the CSV from its working directory and writes one row per
+company to `4stock_5day_avg_close.csv`. Its memory pool reserves half of the
+free device memory at startup.
 
 ```bash
-$ python -m cudf.pandas script.py
+(
+  cd cpp/examples/basic
+  hipdf-cxx src/process_csv.cpp -o hipdf-csv
+  ./hipdf-csv
+  cat 4stock_5day_avg_close.csv
+)
 ```
 
-If running the pandas code in an interactive Jupyter environment, call `%load_ext cudf.pandas` before
-importing pandas.
+### Python
+
+This example requires the separately installed hipDF Python bindings.
 
 ```python
-In [1]: %load_ext cudf.pandas
+import hipdf
 
-In [2]: import pandas as pd
-
-In [3]: df = pd.read_parquet("data.parquet")
-
-In [4]: df.dropna().groupby(["A", "B"]).mean()
+prices = hipdf.read_csv("cpp/examples/basic/4stock_5day.csv")
+print(prices.groupby("Company")["Close"].mean().sort_index())
 ```
 
-### cudf-polars
+The Python example sorts the results by company. Both examples give a mean
+closing price of approximately `229.412` for MSFT.
 
-Using Polars' [lazy API](https://docs.pola.rs/user-guide/lazy/), call `collect` with `engine="gpu"` to run
-the operation on the GPU
+## Testing
 
-```python
-import polars as pl
+The [pull request workflow](.github/workflows/hipdf-pr.yml) selects C++ and
+Python checks based on the files changed. See the [CI guide](ci/README.md)
+for test coverage and runner requirements. For a full CTest run, follow the
+[manual test build instructions](cpp/dtk-hcu.md#configure-and-test).
 
-lf = pl.scan_parquet("data.parquet")
-lf.drop_nulls().group_by(["A", "B"]).mean().collect(engine="gpu")
-```
+## Current Limitations
 
-## Install from AMD PyPI
-See install [instructions](docs/install/INSTALL.md).
+- The HCU build targets Linux x86-64 and wave64. Build `gfx936` and `gfx938`
+  separately. A single build cannot target both architectures.
+- `cpp/build-hcu.sh` installs the C++ library, headers, CMake exports, and
+  smoke test. Python bindings, the full test suite, and benchmarks require
+  separate builds.
+- On `gfx936`, hash GroupBy uses global memory for nested keys, and membership
+  tests use scalar probes for nested rows.
 
-## Build/Install from Source
-See build [instructions](docs/install/BUILD.md).
+## License
 
-## Open GPU Data Science
-
-The AMD Data Science suite of open source software libraries aims to enable execution of end-to-end data science and analytics pipelines entirely on AMD GPUs. It relies on ROCm HIP primitives for low-level compute optimization, but exposing that GPU parallelism and high-bandwidth memory speed through user-friendly Python interfaces.
-
-## Questions and Discussion
-
-For bug reports or feature requests, please [file an issue](https://github.com/rapidsai/cudf/issues/new/choose) on the GitHub issue tracker.
-
-For questions or discussion about cuDF and GPU data processing, feel free to post in the [RAPIDS Slack](https://rapids.ai/slack-invite) workspace.
-
-### Apache Arrow on GPU
-
-The GPU version of [Apache Arrow](https://arrow.apache.org/) is a common API that enables efficient interchange of tabular data between processes running on the GPU. End-to-end computation on the GPU avoids unnecessary copying and converting of data off the GPU, reducing compute time and cost for high-performance analytics common in artificial intelligence workloads. As the name implies, hipDF uses the Apache Arrow columnar data format on the GPU. Currently, a subset of the features in Apache Arrow are supported.
-
-## Contributing
-
-hipDF is open to contributions from the community! Please see our [guide for contributing to hipDF](CONTRIBUTING.md) for more information.
+This project is distributed under the [Apache License 2.0](LICENSE).
+[NOTICE.txt](NOTICE.txt) records AMD's MIT-licensed modifications and additions.
+See the individual source files for additional copyright notices and license terms.

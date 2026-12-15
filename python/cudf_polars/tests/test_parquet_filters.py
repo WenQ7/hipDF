@@ -81,3 +81,30 @@ def test_parquet_filter_boolean_column(engine: pl.GPUEngine, tmp_path):
     df.write_parquet(tmp_path / "df.parquet")
     q = pl.scan_parquet(tmp_path / "df.parquet").filter(pl.col("y"))
     assert_gpu_result_equal(q, engine=engine)
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        pl.col("tag") == 1,
+        (pl.col("tag") == 1) | pl.col("tag").is_null(),
+        ~(pl.col("tag") == 1),
+    ],
+)
+def test_parquet_top_k_retains_filter(tmp_path, predicate):
+    path = tmp_path / "topk.parquet"
+    pl.DataFrame(
+        {
+            "key": [4, 1, 8, 3, 9, 2, 0, 7, 6, 5],
+            "tag": [1, 2, 3, None, 1, 2, 0, 3, 1, 2],
+        }
+    ).write_parquet(path)
+    q = (
+        pl.scan_parquet(path)
+        .filter(predicate & (pl.col("key") > 1))
+        .sort("key")
+        .head(2)
+    )
+    assert_gpu_result_equal(
+        q, engine=pl.GPUEngine(executor="in-memory", raise_on_fail=True)
+    )

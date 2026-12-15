@@ -44,12 +44,16 @@ _DEVICE_SIZE_CACHE: int | None = None
 
 
 def _get_device_size():
+    from cupy.cuda import runtime
+
+    if runtime.is_hip:
+        try:
+            return runtime.memGetInfo()[1]
+        except runtime.CUDARuntimeError:
+            return 8 * 1024**3
+
     try:
         # Use PyNVML to find the worker device size.
-        # NOTE(HIP/AMD): upstream gets the 'pynvml' module from 'nvidia-ml-py';
-        # on ROCm it comes from 'hip-python-interop', which forwards the calls
-        # to rocm.bindings.amdsmi and therefore reports the real device memory
-        # on AMD GPUs too.
         import pynvml
     except ImportError:
         # Fall back to a conservative 8GiB default

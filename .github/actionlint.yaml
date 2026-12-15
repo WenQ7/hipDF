@@ -1,0 +1,2 @@
+self-hosted-runner:
+  labels: [hipdf-ephemeral, gfx936, gfx938]

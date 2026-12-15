@@ -21,10 +21,21 @@
 #include <rmm/exec_policy.hpp>
 #include <rmm/mr/polymorphic_allocator.hpp>
 
+#ifdef __HIP_PLATFORM_AMD__
+#include <rmm/error.hpp>
+#include <rmm/mr/cuda_async_memory_resource.hpp>
+#include <rmm/mr/cuda_memory_resource.hpp>
+
+#include <map>
+#include <mutex>
+#endif
+
 #include <cuco/static_set.cuh>
 #include <cuda/iterator>
 #include <cuda/std/iterator>
 #include <thrust/tabulate.h>
+
+#include <optional>
 
 namespace cudf::groupby::detail::hash {
 
@@ -33,6 +44,38 @@ namespace {
 // The number of columns in the keys table that will trigger caching of row hashes.
 // This is a heuristic to reduce memory read when the keys table is hashed twice.
 constexpr int HASH_CACHING_THRESHOLD = 4;
+
+#ifdef __HIP_PLATFORM_AMD__
+std::optional<rmm::device_async_resource_ref> get_async_scratch_resource(
+  rmm::device_async_resource_ref current_mr, rmm::device_async_resource_ref output_mr)
+{
+  rmm::mr::cuda_memory_resource direct_resource;
+  auto const direct = rmm::device_async_resource_ref{direct_resource};
+  if (current_mr != direct || output_mr != direct) { return std::nullopt; }
+
+  auto const device = rmm::get_current_cuda_device().value();
+  int supports_pools{};
+  auto const status =
+    hipDeviceGetAttribute(&supports_pools, hipDeviceAttributeMemoryPoolsSupported, device);
+  if (status != hipSuccess || !supports_pools || !rmm::detail::runtime_async_alloc::is_supported()) {
+    return std::nullopt;
+  }
+
+  // A zero release threshold lets the runtime return freed pages at the next stream sync.
+  // Keep a bounded amount of idle scratch in a private pool without changing application pools.
+  constexpr std::size_t retention_threshold = std::size_t{256} << 20;
+  static std::mutex pool_mutex;
+  static std::map<int, rmm::mr::cuda_async_memory_resource> pools;
+  std::lock_guard lock{pool_mutex};
+  try {
+    auto const pool = pools.try_emplace(device, std::size_t{0}, retention_threshold).first;
+    return rmm::device_async_resource_ref{pool->second};
+  } catch (rmm::bad_alloc const&) {
+    // The optional pool could not be initialized. Keep the caller's resource.
+    return std::nullopt;
+  }
+}
+#endif
 
 int count_nested_columns(column_view const& input)
 {
@@ -57,13 +100,20 @@ std::unique_ptr<table> compute_groupby(table_view const& keys,
                                        rmm::cuda_stream_view stream,
                                        rmm::device_async_resource_ref mr)
 {
-  auto const num_keys = keys.num_rows();
+  auto const num_keys   = keys.num_rows();
+  auto const current_mr = cudf::get_current_device_resource_ref();
+#ifdef __HIP_PLATFORM_AMD__
+  auto const async_scratch = get_async_scratch_resource(current_mr, mr);
+#else
+  std::optional<rmm::device_async_resource_ref> const async_scratch;
+#endif
+  auto const scratch_mr = async_scratch.value_or(current_mr);
 
   [[maybe_unused]] auto [row_bitmask_data, row_bitmask] =
     skip_rows_with_nulls
       ? cudf::groupby::detail::compute_row_bitmask(keys, stream)
       : std::pair<rmm::device_buffer, bitmask_type const*>{
-          rmm::device_buffer{0, stream, cudf::get_current_device_resource_ref()}, nullptr};
+          rmm::device_buffer{0, stream, scratch_mr}, nullptr};
 
   auto const cached_hashes = [&]() -> rmm::device_uvector<hash_value_type> {
     auto const num_columns =
@@ -72,13 +122,11 @@ std::unique_ptr<table> compute_groupby(table_view const& keys,
       });
 
     if (num_columns <= HASH_CACHING_THRESHOLD) {
-      return rmm::device_uvector<hash_value_type>{
-        0, stream, cudf::get_current_device_resource_ref()};
+      return rmm::device_uvector<hash_value_type>{0, stream, scratch_mr};
     }
 
-    rmm::device_uvector<hash_value_type> hashes(
-      num_keys, stream, cudf::get_current_device_resource_ref());
-    thrust::tabulate(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+    rmm::device_uvector<hash_value_type> hashes(num_keys, stream, scratch_mr);
+    thrust::tabulate(rmm::exec_policy_nosync(stream, scratch_mr),
                      hashes.begin(),
                      hashes.end(),
                      [d_row_hash, row_bitmask] __device__(size_type const idx) {
@@ -98,7 +146,7 @@ std::unique_ptr<table> compute_groupby(table_view const& keys,
                      probing_scheme_t{row_hasher_with_cache_t{d_row_hash, cached_hashes.data()}},
                      cuco::thread_scope_device,
                      cuco::storage<GROUPBY_BUCKET_SIZE>{},
-                     rmm::mr::polymorphic_allocator<char>{},
+                     rmm::mr::polymorphic_allocator<char>{scratch_mr},
                      stream.value()};
 
   auto const gather_keys = [&](auto const& gather_map) {
@@ -113,15 +161,14 @@ std::unique_ptr<table> compute_groupby(table_view const& keys,
   // In case of no requests, we still need to generate a set of unique keys.
   if (requests.empty()) {
     thrust::for_each_n(
-      rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+      rmm::exec_policy_nosync(stream, scratch_mr),
       cuda::counting_iterator<cudf::size_type>{0},
       num_keys,
       [set_ref = set.ref(cuco::op::insert), row_bitmask] __device__(size_type const idx) mutable {
         if (!row_bitmask || cudf::bit_is_set(row_bitmask, idx)) { set_ref.insert(idx); }
       });
 
-    rmm::device_uvector<size_type> unique_key_indices(
-      num_keys, stream, cudf::get_current_device_resource_ref());
+    rmm::device_uvector<size_type> unique_key_indices(num_keys, stream, scratch_mr);
     auto const keys_end       = set.retrieve_all(unique_key_indices.begin(), stream.value());
     auto const key_gather_map = device_span<size_type const>{
       unique_key_indices.data(),
@@ -131,7 +178,7 @@ std::unique_ptr<table> compute_groupby(table_view const& keys,
 
   // Compute all single pass aggs first.
   auto const [key_gather_map, has_compound_aggs] =
-    compute_single_pass_aggs(set, row_bitmask, requests, cache, stream, mr);
+    compute_single_pass_aggs(set, row_bitmask, requests, cache, stream, mr, async_scratch);
 
   if (has_compound_aggs) {
     for (auto const& request : requests) {

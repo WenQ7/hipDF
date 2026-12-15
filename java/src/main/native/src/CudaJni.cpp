@@ -237,9 +237,18 @@ JNIEXPORT jbyteArray JNICALL Java_ai_rapids_cudf_Cuda_getNativeGpuUuid(JNIEnv* e
     cudf::jni::auto_set_device(env);
     int device;
     CUDF_CUDA_TRY(cudaGetDevice(&device));
+#ifdef __HIP_PLATFORM_AMD__
+    hipDevice_t hip_device;
+    CUDF_CUDA_TRY(hipDeviceGet(&hip_device, device));
+    hipUUID uuid;
+    CUDF_CUDA_TRY(hipDeviceGetUuid(&uuid, hip_device));
+#else
     cudaDeviceProp device_prop;
     CUDF_CUDA_TRY(cudaGetDeviceProperties(&device_prop, device));
-    cudf::jni::native_jbyteArray jbytes{env, (jbyte*)device_prop.uuid.bytes, 16};
+    auto& uuid = device_prop.uuid;
+#endif
+    cudf::jni::native_jbyteArray jbytes{
+      env, reinterpret_cast<jbyte*>(uuid.bytes), sizeof(uuid.bytes)};
     return jbytes.get_jArray();
   }
   JNI_CATCH(env, nullptr);

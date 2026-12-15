@@ -11,6 +11,7 @@
 #include <cudf_test/table_utilities.hpp>
 #include <cudf_test/testing_main.hpp>
 
+#include <cudf/copying.hpp>
 #include <cudf/detail/iterator.cuh>
 #include <cudf/null_mask.hpp>
 #include <cudf/stream_compaction.hpp>
@@ -241,6 +242,62 @@ TEST_F(ApplyBooleanMask, NoNullInput)
   cudf::table_view expected({col_expected});
   auto got = cudf::apply_boolean_mask(input, mask);
   CUDF_TEST_EXPECT_TABLES_EQUAL(expected, got->view());
+}
+
+TEST_F(ApplyBooleanMask, TileBoundaries)
+{
+  using integers = cudf::test::fixed_width_column_wrapper<int32_t>;
+  using booleans = cudf::test::fixed_width_column_wrapper<bool>;
+  auto const seq = cuda::counting_iterator{0};
+  auto const even =
+    cudf::detail::make_counting_transform_iterator(0, [](auto i) { return i % 2 == 0; });
+  auto const twice =
+    cudf::detail::make_counting_transform_iterator(0, [](auto i) { return i * 2; });
+  for (auto const n : {65535, 65536, 8388608, 8388609}) {
+    integers const data(seq, seq + n);
+    booleans const mask(even, even + n);
+    integers const expected(twice, twice + (n + 1) / 2);
+    auto const result = cudf::apply_boolean_mask(cudf::table_view{{data}}, mask);
+    CUDF_TEST_EXPECT_COLUMNS_EQUAL(expected, result->view().column(0));
+  }
+}
+
+TEST_F(ApplyBooleanMask, SlicedMaskAcrossTiles)
+{
+  // Span multiple prefix scans and end with a partial tile and a partial group of rows.
+  constexpr cudf::size_type rows = 2'100'017;
+  auto const seq                 = cuda::counting_iterator{0};
+  auto const flags =
+    cudf::detail::make_counting_transform_iterator(0, [](auto i) { return (i % 13) < 5; });
+  auto const valid =
+    cudf::detail::make_counting_transform_iterator(0, [](auto i) { return i % 29 != 0; });
+  using integers = cudf::test::fixed_width_column_wrapper<int32_t>;
+  using booleans = cudf::test::fixed_width_column_wrapper<bool>;
+  integers const data(seq, seq + rows + 7);
+  booleans const mask(flags, flags + rows + 3);
+  booleans const nullable_mask(flags, flags + rows + 3, valid);
+  auto const first  = cudf::slice(data, {1, rows + 1}).front();
+  auto const second = cudf::slice(data, {7, rows + 7}).front();
+
+  std::vector<int32_t> kept_first, kept_second, undeleted;
+  for (cudf::size_type i = 0; i < rows; ++i) {
+    if (flags[i + 3]) {
+      kept_first.push_back(i + 1);
+      kept_second.push_back(i + 7);
+    } else if (valid[i + 3]) {
+      undeleted.push_back(i + 1);
+    }
+  }
+  auto const kept = cudf::apply_boolean_mask(cudf::table_view{{first, second}},
+                                              cudf::slice(mask, {3, rows + 3}).front());
+  auto const remaining = cudf::apply_deletion_mask(
+    cudf::table_view{{first}}, cudf::slice(nullable_mask, {3, rows + 3}).front());
+  integers const expected_first(kept_first.begin(), kept_first.end());
+  integers const expected_second(kept_second.begin(), kept_second.end());
+  integers const expected_remaining(undeleted.begin(), undeleted.end());
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(kept->view().column(0), expected_first);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(kept->view().column(1), expected_second);
+  CUDF_TEST_EXPECT_COLUMNS_EQUAL(remaining->view().column(0), expected_remaining);
 }
 
 TEST_F(ApplyBooleanMask, CorrectNullCount)
